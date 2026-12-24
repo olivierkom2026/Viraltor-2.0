@@ -7,9 +7,15 @@ const LANG_NAMES: Record<string, string> = {
   fr: "Français",
   en: "English",
   es: "Español",
-  de: "Deutsch",
   pt: "Português",
+  de: "Deutsch",
+  it: "Italiano",
   ar: "العربية",
+  hi: "हिन्दी",
+  zh: "中文",
+  ja: "日本語",
+  ko: "한국어",
+  tr: "Türkçe",
 };
 
 /**

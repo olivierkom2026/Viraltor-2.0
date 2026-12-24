@@ -42,9 +42,15 @@ const LANG_OPTIONS = [
   { code: "fr", label: "Français" },
   { code: "en", label: "English" },
   { code: "es", label: "Español" },
-  { code: "de", label: "Deutsch" },
   { code: "pt", label: "Português" },
+  { code: "de", label: "Deutsch" },
+  { code: "it", label: "Italiano" },
   { code: "ar", label: "العربية" },
+  { code: "hi", label: "हिन्दी" },
+  { code: "zh", label: "中文" },
+  { code: "ja", label: "日本語" },
+  { code: "ko", label: "한국어" },
+  { code: "tr", label: "Türkçe" },
 ];
 
 const DOMAINS = [
@@ -779,13 +785,14 @@ export default function ViraltorWorkspacePage() {
         </main>
       </div>
 
-      {/* === LECTEUR INTÉGRÉ VIRALTOR + FICHE IA + AUDIO/DOUBLAGE === */}
+      {/* === LECTEUR INTÉGRÉ VIRALTOR + FICHE IA + AUDIO/DOUBLAGE + TUTEUR Q&A === */}
       {activeVideo && (
         <VideoWorkspaceModal
           video={activeVideo}
           targetLang={targetLang}
           query={data?.query ?? query}
           isSaved={isVideoSaved(activeVideo.videoId)}
+          enableAiChat={true}
           onToggleSave={() => toggleSaveVideo(activeVideo)}
           onLanguageChange={handleLanguageChange}
           onClose={() => setActiveVideo(null)}
