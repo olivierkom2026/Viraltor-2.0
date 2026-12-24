@@ -90,9 +90,7 @@ export function VideoWorkspaceModal({
 }) {
   const [activeLang, setActiveLang] = useState(targetLang);
   const t = getDict(activeLang);
-  const [activeTab, setActiveTab] = useState<"gemini" | "study">(
-    enableAiChat ? "gemini" : "study"
-  );
+  const [activeTab, setActiveTab] = useState<"gemini" | "study">("study");
   const [study, setStudy] = useState<StudyGuide | null>(null);
   const [loadingStudy, setLoadingStudy] = useState(true);
   const [speaking, setSpeaking] = useState(false);
@@ -252,6 +250,7 @@ export function VideoWorkspaceModal({
       onClick={onClose}
     >
       <div
+        dir={t.dir ?? "ltr"}
         className="relative flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0B1120]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -383,27 +382,27 @@ export function VideoWorkspaceModal({
               <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200/80 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900">
                 <button
                   type="button"
-                  onClick={() => setActiveTab("gemini")}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-all ${
-                    activeTab === "gemini"
-                      ? "bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] text-white shadow-sm"
-                      : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
-                  }`}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {t.tabGemini}
-                </button>
-                <button
-                  type="button"
                   onClick={() => setActiveTab("study")}
                   className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-all ${
                     activeTab === "study"
-                      ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                      ? "bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] text-white shadow-sm"
                       : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
                   }`}
                 >
                   <BookOpen className="h-3.5 w-3.5" />
                   {t.tabStudy}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("gemini")}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-all ${
+                    activeTab === "gemini"
+                      ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                      : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {t.tabGemini}
                 </button>
               </div>
             )}
