@@ -43,16 +43,20 @@ type ChatEntry = {
   watchedVideo?: boolean;
 };
 
+type AgeGroup = "child" | "young_adult" | "adult" | "senior";
+
 type DubSegment = {
   startSec: number;
   endSec: number;
   text: string;
   gender: "male" | "female";
+  ageGroup?: AgeGroup;
   tone?: string;
 };
 
 type SpeakerProfile = {
   primaryGender: "male" | "female";
+  ageGroup?: AgeGroup;
   multiSpeaker: boolean;
   tone: string;
   pace: "calm" | "normal" | "energetic";
@@ -182,6 +186,9 @@ export function VideoWorkspaceModal({
   const [dubSegments, setDubSegments] = useState<DubSegment[]>([]);
   const [currentCaption, setCurrentCaption] = useState<string>("");
   const currentSegIdxRef = useRef<number>(-1);
+  const playedSegsRef = useRef<Set<number>>(new Set());
+  const isSwitchingSegRef = useRef<boolean>(false);
+  const lastTimeRef = useRef<number>(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Map<string, string>>(new Map());
   const inflightAudioRef = useRef<Map<string, Promise<string | null>>>(new Map());
@@ -304,6 +311,8 @@ export function VideoWorkspaceModal({
       ytPlayerRef.current?.playVideo();
       if (dubActiveRef.current) {
         currentSegIdxRef.current = -1;
+        playedSegsRef.current.clear();
+        lastTimeRef.current = sec;
         if (audioElRef.current) {
           audioElRef.current.pause();
           audioElRef.current = null;
@@ -321,6 +330,9 @@ export function VideoWorkspaceModal({
     setDubStatusText("");
     setCurrentCaption("");
     currentSegIdxRef.current = -1;
+    playedSegsRef.current.clear();
+    isSwitchingSegRef.current = false;
+    lastTimeRef.current = 0;
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current = null;
@@ -371,6 +383,7 @@ export function VideoWorkspaceModal({
           body: JSON.stringify({
             text: seg.text,
             gender: seg.gender || profile?.primaryGender || "male",
+            ageGroup: seg.ageGroup || profile?.ageGroup || "adult",
             tone: seg.tone || profile?.tone || "warm and natural",
             pace: profile?.pace || "normal",
             targetLang: activeLang,
@@ -392,7 +405,7 @@ export function VideoWorkspaceModal({
     return p;
   }
 
-  // Boucle de synchronisation continue sans coupure (précharge toujours 3 segments d'avance)
+  // Boucle de synchronisation stricte : ZERO répétition + ajustement auto playbackRate + préchargement 3 segments
   useEffect(() => {
     if (!dubActive || dubSegments.length === 0) return;
 
@@ -421,6 +434,21 @@ export function VideoWorkspaceModal({
         // ignore
       }
 
+      // Si l'utilisateur recule manuellement dans la vidéo (> 3 s), on ré-autorise les segments à partir de curTime
+      if (curTime < lastTimeRef.current - 3) {
+        for (let i = 0; i < dubSegments.length; i++) {
+          if (dubSegments[i].endSec > curTime) {
+            playedSegsRef.current.delete(i);
+          }
+        }
+        currentSegIdxRef.current = -1;
+        if (audioElRef.current) {
+          audioElRef.current.pause();
+          audioElRef.current = null;
+        }
+      }
+      lastTimeRef.current = curTime;
+
       if (state === 2) {
         if (audioElRef.current && !audioElRef.current.paused) {
           audioElRef.current.pause();
@@ -430,38 +458,58 @@ export function VideoWorkspaceModal({
       if (state === 1 && audioElRef.current && audioElRef.current.paused && currentSegIdxRef.current >= 0) {
         audioElRef.current.play().catch(() => {});
       }
-      if (state !== 1) return;
+      if (state !== 1 || isSwitchingSegRef.current) return;
 
       const idx = dubSegments.findIndex(
         (s, i) =>
           curTime >= s.startSec &&
-          (curTime < s.endSec || (i === dubSegments.length - 1 && curTime < s.endSec + 12))
+          (curTime < s.endSec || (i === dubSegments.length - 1 && curTime < s.endSec + 10))
       );
 
-      if (idx === -1 || idx === currentSegIdxRef.current) return;
+      // Ne JAMAIS rejouer un segment déjà joué ou en cours !
+      if (idx === -1 || idx === currentSegIdxRef.current || playedSegsRef.current.has(idx)) {
+        return;
+      }
+
+      isSwitchingSegRef.current = true;
       currentSegIdxRef.current = idx;
+      playedSegsRef.current.add(idx);
       const seg = dubSegments[idx];
       setCurrentCaption(seg.text);
 
-      // Précharge agressivement les 3 prochains segments en arrière-plan pour ZERO coupure
+      // Précharge les 3 segments suivants en arrière-plan
       for (let ahead = 1; ahead <= 3; ahead++) {
         if (idx + ahead < dubSegments.length) {
           void getSegmentAudioUrl(idx + ahead, dubSegments, speakerProfile);
         }
       }
 
-      if (audioElRef.current) {
-        audioElRef.current.pause();
-        audioElRef.current = null;
-      }
+      try {
+        if (audioElRef.current) {
+          audioElRef.current.pause();
+          audioElRef.current = null;
+        }
 
-      const audioUrl = await getSegmentAudioUrl(idx, dubSegments, speakerProfile);
-      if (!dubActiveRef.current || currentSegIdxRef.current !== idx) return;
+        const audioUrl = await getSegmentAudioUrl(idx, dubSegments, speakerProfile);
+        if (!dubActiveRef.current || currentSegIdxRef.current !== idx) return;
 
-      if (audioUrl) {
-        const audio = new Audio(audioUrl);
-        audioElRef.current = audio;
-        audio.play().catch(() => {});
+        if (audioUrl) {
+          const audio = new Audio(audioUrl);
+          const windowSec = Math.max(4, seg.endSec - seg.startSec);
+          audio.onloadedmetadata = () => {
+            if (audio.duration && Number.isFinite(audio.duration)) {
+              // Ajuste subtilement la vitesse (0.94x à 1.22x) pour finir exactement au rythme de la vidéo
+              const ratio = audio.duration / windowSec;
+              if (ratio > 1.03 || ratio < 0.9) {
+                audio.playbackRate = Math.min(1.22, Math.max(0.94, ratio));
+              }
+            }
+          };
+          audioElRef.current = audio;
+          audio.play().catch(() => {});
+        }
+      } finally {
+        isSwitchingSegRef.current = false;
       }
     }, 250);
 
@@ -469,7 +517,7 @@ export function VideoWorkspaceModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dubActive, dubSegments, speakerProfile, activeLang, video.videoId]);
 
-  /** Lance le Studio de préparation du doublage : pause la vidéo + barre de progression + préchargement HD */
+  /** Lance le Studio de préparation du doublage : progression proportionnelle 1 % → 100 % selon la durée */
   async function toggleSynchronizedDubbing() {
     if (dubActive) {
       stopDubbing(true);
@@ -478,10 +526,14 @@ export function VideoWorkspaceModal({
 
     setDubLoading(true);
     setDubError(null);
-    setDubProgress(15);
-    setDubStatusText("Analyse de la vidéo (sexe de la voix, ton et rythme)…");
+    setDubProgress(2);
+    setDubStatusText("Extraction du script horodaté & analyse de la voix (sexe, âge, ton)…");
 
-    // Met la vidéo sur PAUSE pendant la préparation studio du doublage
+    // Progression fluide 2 % → 34 % pendant que Gemini analyse la vidéo complète
+    const creepTimer = setInterval(() => {
+      setDubProgress((p) => (p < 34 ? p + 2 : p));
+    }, 650);
+
     try {
       ytPlayerRef.current?.pauseVideo();
     } catch {
@@ -495,9 +547,11 @@ export function VideoWorkspaceModal({
         body: JSON.stringify({
           videoId: video.videoId,
           title: video.originalTitle,
+          durationLabel: video.durationLabel,
           targetLang: activeLang,
         }),
       });
+      clearInterval(creepTimer);
       const json = (await res.json()) as {
         segments?: DubSegment[];
         speakerProfile?: SpeakerProfile;
@@ -507,8 +561,9 @@ export function VideoWorkspaceModal({
         throw new Error("Impossible de préparer le doublage sur cette vidéo.");
       }
 
-      const profile = json.speakerProfile ?? {
+      const profile: SpeakerProfile = json.speakerProfile ?? {
         primaryGender: "male",
+        ageGroup: "adult",
         multiSpeaker: false,
         tone: "warm and natural",
         pace: "normal",
@@ -516,26 +571,45 @@ export function VideoWorkspaceModal({
       setSpeakerProfile(profile);
       setDubSegments(json.segments);
       currentSegIdxRef.current = -1;
+      playedSegsRef.current.clear();
+      lastTimeRef.current = 0;
 
       const genderLabel = profile.primaryGender === "female" ? "Voix Femme" : "Voix Homme";
-      setDubProgress(50);
-      setDubStatusText(`${genderLabel} détectée · Génération des pistes audio HD (${activeLang.toUpperCase()})…`);
+      const ageLabel =
+        profile.ageGroup === "child"
+          ? "Enfant"
+          : profile.ageGroup === "senior"
+            ? "Senior"
+            : profile.ageGroup === "young_adult"
+              ? "Jeune"
+              : "Adulte";
 
-      // Précharge les 3 premiers blocs audio HD en parallèle AVANT de relancer la vidéo (0 coupure !)
-      const preloadCount = Math.min(3, json.segments.length);
-      let readyCount = 0;
-      await Promise.all(
-        Array.from({ length: preloadCount }, (_, idx) =>
-          getSegmentAudioUrl(idx, json.segments!, profile).then((url) => {
-            readyCount += 1;
-            setDubProgress(50 + Math.round((readyCount / preloadCount) * 45));
-            return url;
-          })
-        )
+      setDubProgress(38);
+      setDubStatusText(
+        `${genderLabel} (${ageLabel}) détectée · Préparation des pistes audio HD (${activeLang.toUpperCase()})…`
       );
 
+      // Précharge jusqu'à 6 blocs audio HD (toute la vidéo si courte, ~1m30 d'avance si longue) par paires de 2
+      const preloadCount = Math.min(6, json.segments.length);
+      let readyCount = 0;
+      for (let i = 0; i < preloadCount; i += 2) {
+        const pair = [i, i + 1].filter((idx) => idx < preloadCount);
+        await Promise.all(
+          pair.map((idx) =>
+            getSegmentAudioUrl(idx, json.segments!, profile).then((url) => {
+              readyCount += 1;
+              setDubProgress(38 + Math.round((readyCount / preloadCount) * 60));
+              setDubStatusText(
+                `${genderLabel} (${ageLabel}) · Synthèse vocale HD (${readyCount}/${preloadCount} blocs prêts)…`
+              );
+              return url;
+            })
+          )
+        );
+      }
+
       setDubProgress(100);
-      setDubStatusText("Doublage prêt ! Lancement synchronisé…");
+      setDubStatusText("Doublage studio prêt ! Lancement synchronisé…");
 
       try {
         ytPlayerRef.current?.mute();
@@ -546,6 +620,7 @@ export function VideoWorkspaceModal({
       }
       setDubActive(true);
     } catch (e) {
+      clearInterval(creepTimer);
       setDubError(
         e instanceof Error ? e.message : "Erreur temporaire du doublage IA."
       );
