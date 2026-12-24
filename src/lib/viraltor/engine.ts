@@ -3,10 +3,9 @@ import type {
   ViraltorSearchResponse,
   ViraltorVideoResult,
 } from "./types";
+import { callViraltorAI } from "./ai";
 
 const YT_BASE = "https://www.googleapis.com/youtube/v3";
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const GROQ_MODEL = "llama-3.3-70b-versatile";
 
 export const SUPPORTED_LANGS = [
   { code: "fr", label: "Français" },
@@ -23,14 +22,16 @@ export const SUPPORTED_LANGS = [
   { code: "tr", label: "Türkçe" },
 ] as const;
 
+const ALL_LANG_CODES = SUPPORTED_LANGS.map((l) => l.code);
+
+// Cache mémoire 10 minutes pour accélérer les recherches répétées et préserver le quota YouTube
+const SEARCH_CACHE = new Map<string, { expiresAt: number; data: ViraltorSearchResponse }>();
+const CACHE_TTL_MS = 10 * 60 * 1000;
+
 function getYouTubeKey(): string {
   const key = process.env.YOUTUBE_API_KEY;
   if (!key) throw new Error("YOUTUBE_API_KEY manquante dans .env.local");
   return key;
-}
-
-function getGroqKey(): string {
-  return process.env.GROQ_API_KEY ?? "";
 }
 
 function parseIsoDuration(iso?: string): string {
@@ -46,102 +47,79 @@ function parseIsoDuration(iso?: string): string {
   return `${min}:${String(s).padStart(2, "0")}`;
 }
 
-async function callGroqJson<T>(system: string, user: string, fallback: T): Promise<T> {
-  const key = getGroqKey();
-  if (!key) return fallback;
+async function callAiJson<T>(system: string, user: string, fallback: T): Promise<T> {
+  const res = await callViraltorAI({
+    system,
+    prompt: user,
+    jsonMode: true,
+    temperature: 0.2,
+    maxTokens: 2800,
+  });
+  if (!res?.text) return fallback;
   try {
-    const res = await fetch(GROQ_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        temperature: 0.2,
-        max_tokens: 2800,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-      }),
-      cache: "no-store",
-    });
-    if (!res.ok) return fallback;
-    const json = (await res.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
-    const raw = json.choices?.[0]?.message?.content;
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const cleaned = res.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    return JSON.parse(cleaned) as T;
   } catch {
     return fallback;
   }
 }
 
+type SearchQuerySpec = {
+  lang: string;
+  query: string;
+  recentOnly?: boolean;
+};
+
 /**
- * 1) Stratégie SANS FRONTIÈRES :
- *    - Passe A : requête globale neutre (sans filtre de langue/pays) pour capter
- *      les plus gros hits mondiaux (quelle que soit la langue : EN, HI, ZH, JA, KO, AR, ES, PT, FR...).
- *    - Passe B : l'IA choisit dynamiquement les 4 langues les PLUS RICHES sur YouTube
- *      pour CE sujet précis (ex: Tech → EN/HI/ZH/ES, Design → EN/JA/KO/FR, Business → EN/ES/PT/FR).
+ * 1) Traduction automatique de la requête utilisateur dans TOUTES les 12 langues
+ *    prises en charge par Viraltor (fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr)
+ *    en 1 seul appel Gemini ultra-rapide, pour scanner le monde entier en parallèle.
  */
-async function buildBorderlessQueries(
+async function buildAllLanguageQueries(
   query: string,
   targetLang: string,
   worldwide: boolean
-): Promise<{ lang: string; query: string; borderless?: boolean }[]> {
+): Promise<SearchQuerySpec[]> {
   if (!worldwide) {
     return [{ lang: targetLang, query }];
   }
 
-  const fallback: { lang: string; query: string; borderless?: boolean }[] = [
-    { lang: "global", query: `${query} tutorial`, borderless: true },
-    { lang: "en", query: `${query} full course guide` },
-    { lang: targetLang, query },
-    { lang: "es", query: `${query} curso completo` },
-  ];
-
-  const parsed = await callGroqJson<{
-    englishCore?: string;
-    queries?: { lang: string; query: string }[];
-  }>(
-    `Tu es le stratège de recherche MONDIALE de Viraltor. Pour la requête utilisateur donnée :
-1. Donne "englishCore" : la formulation anglaise la plus universelle sur YouTube (ex: "ecommerce full course step by step").
-2. Choisis librement les 4 langues mondiales les PLUS RICHES sur YouTube pour CE sujet précis (parmi TOUTES les langues du monde : en, hi, zh, ja, ko, es, pt, de, ar, fr, it, ru, tr, id...) et génère pour chacune une requête idiomatique native de tutoriel/solution.
-Réponds STRICTEMENT en JSON : {"englishCore":"...","queries":[{"lang":"en","query":"..."},{"lang":"hi","query":"..."},...]}`,
-    `Requête utilisateur: "${query}" (langue utilisateur: ${targetLang})`,
-    { englishCore: `${query} full tutorial`, queries: fallback.slice(1) }
+  const parsed = await callAiJson<{ translations?: Record<string, string> }>(
+    `Tu es le traducteur de recherche YouTube MONDIALE de Viraltor.
+Pour la requête utilisateur donnée, génère la formulation YouTube la plus naturelle, idiomatique et efficace (3 à 7 mots, style recherche YouTube de tutoriel/solution) dans CHACUNE des 12 langues suivantes :
+fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr.
+Réponds STRICTEMENT en JSON :
+{"translations":{"en":"...","fr":"...","es":"...","pt":"...","de":"...","it":"...","ar":"...","hi":"...","zh":"...","ja":"...","ko":"...","tr":"..."}}`,
+    `Requête utilisateur : "${query}"`,
+    { translations: {} }
   );
 
-  const out: { lang: string; query: string; borderless?: boolean }[] = [
-    // Requête 100 % sans frontière (aucun relevanceLanguage, aucun regionCode)
-    {
-      lang: "global",
-      query: parsed.englishCore?.trim() || `${query} tutorial`,
-      borderless: true,
-    },
-  ];
+  const translations = parsed.translations ?? {};
+  const specs: SearchQuerySpec[] = [];
+  const seenQueryKeys = new Set<string>();
 
-  const dynamic = (parsed.queries ?? []).filter(
-    (q) =>
-      q &&
-      typeof q.lang === "string" &&
-      typeof q.query === "string" &&
-      q.query.trim().length > 0
-  );
-
-  for (const item of dynamic.slice(0, 4)) {
-    out.push({ lang: item.lang.toLowerCase().slice(0, 2), query: item.query.trim() });
+  for (const code of ALL_LANG_CODES) {
+    const translated = typeof translations[code] === "string" ? translations[code].trim() : "";
+    if (translated.length >= 2) {
+      const key = `${code}:${translated.toLowerCase()}`;
+      if (!seenQueryKeys.has(key)) {
+        seenQueryKeys.add(key);
+        specs.push({ lang: code, query: translated });
+      }
+    }
   }
 
-  // Toujours inclure la requête originale si absente
-  if (!out.some((x) => x.query.toLowerCase() === query.toLowerCase())) {
-    out.push({ lang: targetLang, query });
+  // Si l'IA n'a pas renvoyé la langue utilisateur ou en cas de fallback, inclure la requête d'origine
+  if (!specs.some((s) => s.lang === targetLang)) {
+    specs.push({ lang: targetLang, query });
   }
 
-  return out.slice(0, 5);
+  // Ajouter une passe fraîcheur mondiale en anglais (publiées dans les 12 derniers mois)
+  // pour garantir des pépites très récentes & précurseurs mondiaux !
+  const enQuery = specs.find((s) => s.lang === "en")?.query || query;
+  specs.push({ lang: "en", query: enQuery, recentOnly: true });
+
+  return specs;
 }
 
 type RawYtVideo = {
@@ -159,12 +137,13 @@ type RawYtVideo = {
   commentCount: number;
 };
 
-/** 2) Recherche YouTube mondiale sans restriction de pays ni de langue imposée */
-async function searchYouTubeBorderless(
-  queries: { lang: string; query: string; borderless?: boolean }[],
-  maxPerQuery = 6
+/** 2) Recherche YouTube EN PARALLÈLE sur toutes les langues prises en charge */
+async function searchYouTubeAllLanguages(
+  queries: SearchQuerySpec[],
+  maxPerQuery = 5
 ): Promise<RawYtVideo[]> {
   const apiKey = getYouTubeKey();
+  const oneYearAgoIso = new Date(Date.now() - 365 * 86400000).toISOString();
 
   const searchBatches = await Promise.all(
     queries.map(async (q) => {
@@ -172,33 +151,40 @@ async function searchYouTubeBorderless(
         part: "snippet",
         type: "video",
         q: q.query,
-        maxResults: String(q.borderless ? maxPerQuery + 3 : maxPerQuery),
+        maxResults: String(q.recentOnly ? 6 : maxPerQuery),
         order: "relevance",
         videoEmbeddable: "true",
         key: apiKey,
       });
-      // Sur la requête borderless, AUCUN relevanceLanguage → YouTube renvoie toutes les langues du monde !
-      if (!q.borderless && q.lang && q.lang !== "global") {
+      if (q.lang && q.lang !== "global") {
         params.set("relevanceLanguage", q.lang);
       }
+      if (q.recentOnly) {
+        params.set("publishedAfter", oneYearAgoIso);
+      }
 
-      const res = await fetch(`${YT_BASE}/search?${params.toString()}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return [];
-      const json = (await res.json()) as {
-        items?: { id?: { videoId?: string } }[];
-      };
-      return (json.items ?? [])
-        .map((it) => it.id?.videoId)
-        .filter((id): id is string => Boolean(id))
-        .map((videoId) => ({
-          videoId,
-          queryLang: q.borderless ? "global" : q.lang,
-        }));
+      try {
+        const res = await fetch(`${YT_BASE}/search?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return [];
+        const json = (await res.json()) as {
+          items?: { id?: { videoId?: string } }[];
+        };
+        return (json.items ?? [])
+          .map((it) => it.id?.videoId)
+          .filter((id): id is string => Boolean(id))
+          .map((videoId) => ({
+            videoId,
+            queryLang: q.lang,
+          }));
+      } catch {
+        return [];
+      }
     })
   );
 
+  // Déduplication globale entre toutes les langues (jusqu'à 50 vidéos = 1 seul appel videos.list)
   const seen = new Map<string, string>();
   for (const batch of searchBatches) {
     for (const item of batch) {
@@ -206,7 +192,7 @@ async function searchYouTubeBorderless(
     }
   }
 
-  const videoIds = Array.from(seen.keys()).slice(0, 32);
+  const videoIds = Array.from(seen.keys()).slice(0, 50);
   if (videoIds.length === 0) return [];
 
   const vParams = new URLSearchParams({
@@ -379,10 +365,10 @@ async function analyzeVideosWithAi(
     comments: comments.slice(0, 5),
   }));
 
-  const res = await callGroqJson<{ items?: AiVideoAnalysis[] }>(
+  const res = await callAiJson<{ items?: AiVideoAnalysis[] }>(
     `Tu es le moteur IA mondial de Viraltor. Pour CHAQUE vidéo YouTube fournie (quelle que soit sa langue d'origine dans le monde), réponds STRICTEMENT en JSON {"items":[...]} intégralement en ${langName} :
 - videoId: identique à l'entrée
-- detectedLang: code ISO 2 lettres réel de la langue du titre original (ex: "en", "fr", "es", "hi", "zh", "ja", "ko", "pt", "de", "ar", "tr", "ru", "it"...)
+- detectedLang: code ISO 2 lettres réel de la langue du titre original (ex: "en", "fr", "es", "hi", "zh", "ja", "ko", "pt", "de", "ar", "tr", "it"...)
 - translatedTitle: titre traduit naturellement en ${langName} (OBLIGATOIREMENT en ${langName})
 - sentiment: "positive", "mixed", "negative" ou "unknown"
 - sentimentReason: 1 phrase courte en ${langName} résumant les commentaires
@@ -398,8 +384,9 @@ async function analyzeVideosWithAi(
 }
 
 /**
- * Moteur principal Viraltor — recherche mondiale SANS FRONTIÈRES (toutes langues),
- * classement strict par Score Viraltor (50 % vélocité · 25 % likes/dislikes · 25 % commentaires IA).
+ * Moteur principal Viraltor — recherche mondiale EN PARALLÈLE dans toutes les 12 langues
+ * prises en charge, puis comparaison et classement strict par Score Viraltor
+ * (50 % vélocité · 25 % likes/dislikes · 25 % commentaires + sentiment IA).
  */
 export async function runViraltorSearch(options: {
   query: string;
@@ -410,15 +397,23 @@ export async function runViraltorSearch(options: {
   const targetLang = (options.targetLang || "fr").toLowerCase().slice(0, 2);
   const worldwide = options.worldwide !== false;
 
-  const searchedQueries = await buildBorderlessQueries(query, targetLang, worldwide);
-  const rawVideos = await searchYouTubeBorderless(searchedQueries, worldwide ? 6 : 12);
+  const cacheKey = `${query.toLowerCase()}|${targetLang}|${worldwide ? "1" : "0"}`;
+  const cached = SEARCH_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const searchedQueries = await buildAllLanguageQueries(query, targetLang, worldwide);
+  const rawVideos = await searchYouTubeAllLanguages(searchedQueries, worldwide ? 4 : 12);
 
   if (rawVideos.length === 0) {
     return {
       query,
       targetLang,
       worldwide,
-      searchedQueries: searchedQueries.map((s) => ({ lang: s.lang, query: s.query })),
+      searchedQueries: searchedQueries
+        .filter((s) => !s.recentOnly)
+        .map((s) => ({ lang: s.lang, query: s.query })),
       totalCandidates: 0,
       results: [],
       generatedAt: new Date().toISOString(),
@@ -426,13 +421,19 @@ export async function runViraltorSearch(options: {
   }
 
   const now = Date.now();
-  const withVelocity = rawVideos
-    .map((v) => {
-      const days = Math.max(1, Math.round((now - new Date(v.publishedAt).getTime()) / 86400000));
-      return { video: v, days, viewsPerDay: v.viewCount / days };
-    })
-    .sort((a, b) => b.viewsPerDay - a.viewsPerDay)
-    .slice(0, 12);
+  const scoredPool = rawVideos.map((v) => {
+    const days = Math.max(1, Math.round((now - new Date(v.publishedAt).getTime()) / 86400000));
+    return { video: v, days, viewsPerDay: v.viewCount / days };
+  });
+
+  // Pool final de 15 vidéos : Top 11 par vélocité mondiale + jusqu'à 4 pépites récentes (< 365 j)
+  const byVelocity = [...scoredPool].sort((a, b) => b.viewsPerDay - a.viewsPerDay);
+  const topGlobal = byVelocity.slice(0, 11);
+  const chosenIds = new Set(topGlobal.map((x) => x.video.videoId));
+  const topRecent = byVelocity
+    .filter((x) => x.days <= 365 && !chosenIds.has(x.video.videoId))
+    .slice(0, 4);
+  const withVelocity = [...topGlobal, ...topRecent];
 
   const [channelDates, rydResults, commentsResults] = await Promise.all([
     fetchChannelCreationDates(withVelocity.map((x) => x.video.channelId)),
@@ -531,11 +532,10 @@ export async function runViraltorSearch(options: {
       sentimentReason:
         ai?.sentimentReason ??
         (v.commentCount > 0
-          ? `${v.commentCount.toLocaleString("fr-FR")} commentaires actifs.`
-          : "Peu de commentaires pour l'instant."),
+          ? `${v.commentCount.toLocaleString("fr-FR")} commentaires`
+          : "—"),
       aiSummary:
-        ai?.aiSummary ??
-        "Solution mondiale sélectionnée pour sa forte vélocité et son approbation.",
+        ai?.aiSummary ?? v.title,
       scores: {
         total,
         velocity: velocityScore,
@@ -548,13 +548,23 @@ export async function runViraltorSearch(options: {
 
   results.sort((a, b) => b.scores.total - a.scores.total);
 
-  return {
+  const response: ViraltorSearchResponse = {
     query,
     targetLang,
     worldwide,
-    searchedQueries: searchedQueries.map((s) => ({ lang: s.lang, query: s.query })),
+    searchedQueries: searchedQueries
+      .filter((s) => !s.recentOnly)
+      .map((s) => ({ lang: s.lang, query: s.query })),
     totalCandidates: rawVideos.length,
     results,
     generatedAt: new Date().toISOString(),
   };
+
+  SEARCH_CACHE.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data: response });
+  if (SEARCH_CACHE.size > 40) {
+    const oldestKey = SEARCH_CACHE.keys().next().value;
+    if (oldestKey) SEARCH_CACHE.delete(oldestKey);
+  }
+
+  return response;
 }

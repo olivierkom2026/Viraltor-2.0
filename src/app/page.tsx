@@ -39,6 +39,7 @@ import {
 import { ViraltorLogo } from "@/components/ViraltorLogo";
 import { VideoWorkspaceModal } from "@/components/VideoWorkspaceModal";
 import type { ViraltorSearchResponse, ViraltorVideoResult } from "@/lib/viraltor/types";
+import { detectBrowserLang, getDict, type ViraltorDict } from "@/lib/viraltor/i18n";
 
 const LANG_OPTIONS = [
   { code: "fr", label: "Français" },
@@ -125,6 +126,7 @@ export default function ViraltorWorkspacePage() {
 
   const [query, setQuery] = useState("");
   const [targetLang, setTargetLang] = useState("fr");
+  const t = getDict(targetLang);
   const [worldwide, setWorldwide] = useState(true);
   const [loading, setLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
@@ -144,6 +146,8 @@ export default function ViraltorWorkspacePage() {
   const [showOriginalMap, setShowOriginalMap] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
+    const detected = detectBrowserLang();
+    if (detected && detected !== "fr") setTargetLang(detected);
     try {
       const h = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
       if (Array.isArray(h)) setHistory(h.slice(0, 12));
@@ -329,7 +333,7 @@ export default function ViraltorWorkspacePage() {
     process.env.NEXT_PUBLIC_OLIKARTOR_URL || "https://olikartor-ai.vercel.app";
 
   return (
-    <div className="relative flex min-h-screen overflow-x-hidden">
+    <div dir={t.dir ?? "ltr"} className="relative flex min-h-screen overflow-x-hidden">
       {/* Halos d'ambiance */}
       <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden" aria-hidden="true">
         <div className="absolute -top-40 left-1/2 h-[460px] w-[820px] -translate-x-1/2 rounded-full bg-[#2563EB]/10 blur-[130px] dark:bg-[#2563EB]/20" />
@@ -373,7 +377,7 @@ export default function ViraltorWorkspacePage() {
             className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2.5 text-xs font-bold text-white shadow-md transition-opacity hover:opacity-95"
           >
             <Plus className="h-4 w-4" />
-            Nouvelle recherche IA
+            {t.newSearchBtn}
           </button>
         </div>
 
@@ -392,7 +396,7 @@ export default function ViraltorWorkspacePage() {
             }`}
           >
             <Compass className="h-4 w-4" />
-            Moteur de recherche IA
+            {t.navExplore}
           </button>
           <button
             type="button"
@@ -408,7 +412,7 @@ export default function ViraltorWorkspacePage() {
           >
             <span className="inline-flex items-center gap-2.5">
               <Bookmark className="h-4 w-4" />
-              Ma Bibliothèque
+              {t.navLibrary}
             </span>
             {savedVideos.length > 0 && (
               <span className="rounded-full bg-[#2563EB] px-2 py-0.5 font-mono text-[10px] font-bold text-white">
@@ -421,11 +425,11 @@ export default function ViraltorWorkspacePage() {
         {/* Historique récent */}
         <div className="mt-5 flex-1 overflow-y-auto px-3">
           <p className="flex items-center gap-1.5 px-2 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            <History className="h-3 w-3" /> Recherches récentes
+            <History className="h-3 w-3" /> {t.recentSearchesTitle}
           </p>
           {history.length === 0 ? (
             <p className="mt-2 px-2 text-[11px] text-slate-400">
-              Tes dernières recherches apparaîtront ici.
+              {t.recentSearchesEmpty}
             </p>
           ) : (
             <ul className="mt-2 space-y-1">
@@ -465,7 +469,7 @@ export default function ViraltorWorkspacePage() {
             onClick={toggleTheme}
             className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
           >
-            <span>{dark ? "Mode clair" : "Mode sombre"}</span>
+            <span>{dark ? t.lightMode : t.darkMode}</span>
             {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
         </div>
@@ -501,10 +505,10 @@ export default function ViraltorWorkspacePage() {
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <h1 className="font-display text-2xl font-extrabold text-slate-900 sm:text-3xl dark:text-white">
-                    Ma Bibliothèque Viraltor
+                    {t.libraryTitle}
                   </h1>
                   <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                    Retrouve tes meilleures solutions sauvegardées et regarde-les directement ici avec fiche IA.
+                    {t.librarySubtitle}
                   </p>
                 </div>
                 <button
@@ -512,7 +516,7 @@ export default function ViraltorWorkspacePage() {
                   onClick={() => setView("explore")}
                   className="btn-viraltor text-xs"
                 >
-                  Nouvelle recherche
+                  {t.newSearchBtn}
                 </button>
               </div>
 
@@ -520,10 +524,10 @@ export default function ViraltorWorkspacePage() {
                 <div className="glass-card p-10 text-center">
                   <Bookmark className="mx-auto h-10 w-10 text-slate-300 dark:text-slate-600" />
                   <p className="mt-3 font-display text-base font-bold text-slate-900 dark:text-white">
-                    Aucune solution sauvegardée pour l&apos;instant
+                    {t.libraryEmptyTitle}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    Lance une recherche et clique sur le signet pour conserver les meilleures formations ici.
+                    {t.libraryEmptySub}
                   </p>
                 </div>
               ) : (
@@ -533,6 +537,7 @@ export default function ViraltorWorkspacePage() {
                       key={video.videoId}
                       video={video}
                       rank={idx + 1}
+                      t={t}
                       isSaved={true}
                       showOriginal={Boolean(showOriginalMap[video.videoId])}
                       onWatchHere={() => setActiveVideo(video)}
@@ -556,20 +561,17 @@ export default function ViraltorWorkspacePage() {
                   <>
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2563EB]/20 bg-[#2563EB]/8 px-3.5 py-1 font-mono text-[11px] font-semibold text-[#2563EB] dark:border-[#38BDF8]/30 dark:bg-[#38BDF8]/10 dark:text-[#38BDF8]">
                       <Sparkles className="h-3.5 w-3.5" />
-                      Lecteur intégré · Traduction IA · Score mondial 0–100
+                      {t.heroBadge}
                     </span>
                     <h1 className="mt-4 font-display text-3xl font-extrabold tracking-tight text-slate-900 sm:text-5xl dark:text-white">
-                      Trouve et regarde{" "}
+                      {t.heroTitlePre}
                       <span className="bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] bg-clip-text text-transparent">
-                        LA meilleure solution
-                      </span>{" "}
-                      YouTube au monde.
+                        {t.heroTitleHighlight}
+                      </span>
+                      {t.heroTitlePost}
                     </h1>
                     <p className="mx-auto mt-3 max-w-2xl text-sm text-slate-600 sm:text-base dark:text-slate-400">
-                      Fini les heures perdues : Viraltor classe les meilleures formations mondiales par{" "}
-                      <strong className="text-slate-900 dark:text-slate-200">vues/période</strong>,{" "}
-                      <strong className="text-slate-900 dark:text-slate-200">ratio likes/dislikes</strong> et{" "}
-                      <strong className="text-slate-900 dark:text-slate-200">sentiment IA des commentaires</strong> — à regarder directement ici.
+                      {t.heroSubtitle}
                     </p>
                   </>
                 )}
@@ -588,7 +590,7 @@ export default function ViraltorWorkspacePage() {
                         type="text"
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
-                        placeholder="Que veux-tu apprendre ou résoudre aujourd'hui ?"
+                        placeholder={t.searchPlaceholder}
                         className="w-full rounded-2xl bg-transparent py-3 pl-11 pr-3 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none sm:text-base dark:text-white"
                       />
                     </div>
@@ -600,12 +602,12 @@ export default function ViraltorWorkspacePage() {
                       {loading ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          Analyse IA...
+                          {t.searchingBtn}
                         </>
                       ) : (
                         <>
                           <Sparkles className="h-4 w-4" />
-                          Analyser YouTube
+                          {t.searchBtn}
                         </>
                       )}
                     </button>
@@ -621,12 +623,12 @@ export default function ViraltorWorkspacePage() {
                         className="h-4 w-4 rounded accent-[#2563EB]"
                       />
                       <Globe className="h-3.5 w-3.5 text-[#0EA5E9]" />
-                      Recherche mondiale (EN, FR, ES…) + traduction auto
+                      {t.worldwideToggle}
                     </label>
 
                     <div className="flex items-center gap-2">
                       <Languages className="h-3.5 w-3.5 text-slate-400" />
-                      <span className="text-slate-500 dark:text-slate-400">Langue :</span>
+                      <span className="text-slate-500 dark:text-slate-400">{t.langLabel}</span>
                       <select
                         value={targetLang}
                         onChange={(e) => handleLanguageChange(e.target.value)}
@@ -641,7 +643,7 @@ export default function ViraltorWorkspacePage() {
                       </select>
                       {translating && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-[#38BDF8]">
-                          <Loader2 className="h-3 w-3 animate-spin" /> Traduction IA…
+                          <Loader2 className="h-3 w-3 animate-spin" /> {t.translatingLabel}
                         </span>
                       )}
                     </div>
@@ -652,7 +654,7 @@ export default function ViraltorWorkspacePage() {
                 {!data && !loading && (
                   <div className="mt-8 text-left">
                     <p className="mb-3 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                      Explorer par domaine
+                      {t.exploreDomainsLabel}
                     </p>
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       {DOMAINS.map((d) => (
@@ -685,10 +687,10 @@ export default function ViraltorWorkspacePage() {
                 <div className="glass-card mt-8 p-8 text-center">
                   <Loader2 className="mx-auto h-8 w-8 animate-spin text-[#2563EB]" />
                   <p className="mt-3 font-display text-base font-bold text-slate-900 dark:text-white">
-                    Viraltor scanne YouTube dans le monde entier…
+                    {t.loadingTitle}
                   </p>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Traduction multilingue · Vélocité vues/période · Ratio likes/dislikes · Analyse IA des commentaires
+                    {t.loadingSub}
                   </p>
                 </div>
               )}
@@ -707,11 +709,10 @@ export default function ViraltorWorkspacePage() {
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <p className="font-display text-base font-extrabold text-slate-900 dark:text-white">
-                          {displayedResults.length} meilleure{displayedResults.length > 1 ? "s" : ""} solution
-                          {displayedResults.length > 1 ? "s" : ""} pour « {data.query} »
+                          {displayedResults.length} {t.resultsCountLabel} « {data.query} »
                         </p>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                          Scanné en :{" "}
+                          {t.scannedQueriesLabel}{" "}
                           {data.searchedQueries.map((sq, i) => (
                             <span
                               key={i}
@@ -724,16 +725,16 @@ export default function ViraltorWorkspacePage() {
                       </div>
 
                       <div className="flex items-center gap-1.5 text-xs">
-                        <span className="text-slate-500 dark:text-slate-400">Trier :</span>
+                        <span className="text-slate-500 dark:text-slate-400">{t.sortLabel}</span>
                         <select
                           value={sortMode}
                           onChange={(e) => setSortMode(e.target.value as SortMode)}
                           className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                         >
-                          <option value="score">Score Viraltor (Global)</option>
-                          <option value="velocity">Vélocité (Vues/jour)</option>
-                          <option value="approval">Ratio Likes/Dislikes</option>
-                          <option value="comments">Nb. Commentaires</option>
+                          <option value="score">{t.sortScore}</option>
+                          <option value="velocity">{t.sortVelocity}</option>
+                          <option value="approval">{t.sortApproval}</option>
+                          <option value="comments">{t.sortComments}</option>
                         </select>
                       </div>
                     </div>
@@ -742,14 +743,14 @@ export default function ViraltorWorkspacePage() {
                     <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-3.5 dark:border-slate-800">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
                         <SlidersHorizontal className="h-3.5 w-3.5 text-[#2563EB]" />
-                        Option pour trancher — Date de création de la chaîne :
+                        {t.channelAgeLabel}
                       </span>
                       {(
                         [
-                          { id: "all", label: "Toutes les chaînes" },
-                          { id: "established", label: "Chaînes établies (> 3 ans)" },
-                          { id: "rising", label: "Nouvelles pépites (< 3 ans)" },
-                          { id: "new", label: "Très récentes (< 18 mois)" },
+                          { id: "all", label: t.channelAll },
+                          { id: "established", label: t.channelEstablished },
+                          { id: "rising", label: t.channelRising },
+                          { id: "new", label: t.channelNew },
                         ] as const
                       ).map((opt) => (
                         <button
@@ -771,13 +772,13 @@ export default function ViraltorWorkspacePage() {
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
                         <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" />
-                        Période des solutions :
+                        {t.periodLabel}
                       </span>
                       {(
                         [
-                          { id: "all", label: "Toute période" },
-                          { id: "2y", label: "Focus 2 dernières années" },
-                          { id: "90d", label: "⚡ Tendances 90 jours" },
+                          { id: "all", label: t.periodAll },
+                          { id: "2y", label: t.period2y },
+                          { id: "90d", label: t.period90d },
                         ] as const
                       ).map((opt) => (
                         <button
@@ -803,13 +804,13 @@ export default function ViraltorWorkspacePage() {
                         <div className="min-w-0 flex-1">
                           <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#38BDF8]">
                             <Sparkles className="h-3.5 w-3.5" />
-                            Verdict Mondial IA · Solution #1 recommandée ({displayedResults[0].scores.total}/100)
+                            {t.verdictBadge} ({displayedResults[0].scores.total}/100)
                           </span>
                           <p className="mt-1 font-display text-sm font-extrabold text-slate-900 sm:text-base dark:text-white">
                             {displayedResults[0].translatedTitle}
                           </p>
                           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                            Domine par sa vélocité ({fmtNum(displayedResults[0].viewsPerDay)} vues/j), {displayedResults[0].likeRatioPct} % d&apos;approbation · Origine {displayedResults[0].originalLang}.
+                            {fmtNum(displayedResults[0].viewsPerDay)} {t.viewsPerDayUnit} · {displayedResults[0].likeRatioPct} % {t.positivePct} · {t.originLabel} {displayedResults[0].originalLang}
                           </p>
                         </div>
                         <button
@@ -818,7 +819,7 @@ export default function ViraltorWorkspacePage() {
                           className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2.5 text-xs font-bold text-white shadow-md transition-opacity hover:opacity-95"
                         >
                           <Play className="h-3.5 w-3.5 fill-current" />
-                          Regarder + Gemini
+                          {t.verdictWatchBtn}
                         </button>
                       </div>
                     </div>
@@ -826,7 +827,7 @@ export default function ViraltorWorkspacePage() {
 
                   {displayedResults.length === 0 ? (
                     <div className="glass-card p-8 text-center text-sm text-slate-500">
-                      Aucune vidéo ne correspond à ce filtre d&apos;âge de chaîne. Clique sur « Toutes les chaînes ».
+                      {t.emptyFilterMsg}
                     </div>
                   ) : (
                     <div className="space-y-4">
@@ -835,6 +836,7 @@ export default function ViraltorWorkspacePage() {
                           key={video.videoId}
                           video={video}
                           rank={idx + 1}
+                          t={t}
                           isSaved={isVideoSaved(video.videoId)}
                           showOriginal={Boolean(showOriginalMap[video.videoId])}
                           onWatchHere={() => setActiveVideo(video)}
@@ -876,6 +878,7 @@ export default function ViraltorWorkspacePage() {
 function ResultCard({
   video,
   rank,
+  t,
   isSaved,
   showOriginal,
   onWatchHere,
@@ -884,6 +887,7 @@ function ResultCard({
 }: {
   video: ViraltorVideoResult;
   rank: number;
+  t: ViraltorDict;
   isSaved: boolean;
   showOriginal: boolean;
   onWatchHere: () => void;
@@ -893,18 +897,18 @@ function ResultCard({
   const sentimentMeta =
     video.sentiment === "positive"
       ? {
-          label: "Positif",
+          label: t.sentimentPositive,
           Icon: CheckCircle2,
           cls: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/25",
         }
       : video.sentiment === "negative"
         ? {
-            label: "Négatif",
+            label: t.sentimentNegative,
             Icon: AlertCircle,
             cls: "bg-red-500/12 text-red-600 dark:text-red-400 border-red-500/25",
           }
         : {
-            label: "Mitigé",
+            label: t.sentimentMixed,
             Icon: MinusCircle,
             cls: "bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/25",
           };
@@ -937,7 +941,7 @@ function ResultCard({
                   : "bg-slate-900/80 backdrop-blur"
               }`}
             >
-              #{rank} {rank === 1 ? "Meilleure solution" : ""}
+              #{rank} {rank === 1 ? t.bestSolutionBadge : ""}
             </span>
             {video.durationLabel && (
               <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
@@ -959,7 +963,7 @@ function ResultCard({
                   {isWorldPrecursor(video) && (
                     <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
                       <Zap className="h-3 w-3" />
-                      Précurseur mondial
+                      {t.precursorBadge}
                     </span>
                   )}
                   {video.isTranslated && (
@@ -969,16 +973,16 @@ function ResultCard({
                       className="inline-flex items-center gap-1 rounded-md bg-[#0EA5E9]/12 px-2 py-0.5 text-[10px] font-bold text-[#0EA5E9] hover:bg-[#0EA5E9]/20"
                     >
                       <Languages className="h-3 w-3" />
-                      {showOriginal ? "Voir traduction IA" : "Traduit auto · voir original"}
+                      {showOriginal ? t.translatedToggleAi : t.translatedToggleOriginal}
                     </button>
                   )}
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {video.channelTitle}
                     {video.channelCreatedAt && (
                       <span className="ml-1.5 inline-flex items-center gap-1 text-[11px] text-slate-400">
-                        · <Calendar className="h-3 w-3" /> créée en{" "}
+                        · <Calendar className="h-3 w-3" /> {t.channelCreatedPrefix}{" "}
                         {new Date(video.channelCreatedAt).getFullYear()}
-                        {video.channelAgeYears !== null ? ` (${video.channelAgeYears} ans)` : ""}
+                        {video.channelAgeYears !== null ? ` (${video.channelAgeYears} ${t.yearsUnit})` : ""}
                       </span>
                     )}
                   </span>
@@ -995,7 +999,7 @@ function ResultCard({
 
               <div className="shrink-0 rounded-2xl border border-[#2563EB]/25 bg-[#2563EB]/8 px-3 py-1.5 text-center dark:border-[#38BDF8]/30 dark:bg-[#38BDF8]/10">
                 <p className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Score IA
+                  {t.scoreAiLabel}
                 </p>
                 <p className="font-display text-2xl font-extrabold tabular-nums text-[#2563EB] dark:text-[#38BDF8]">
                   {video.scores.total}
@@ -1013,38 +1017,38 @@ function ResultCard({
           <div className="mt-4 grid gap-2 sm:grid-cols-3">
             <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/70">
               <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                <Flame className="h-3 w-3 text-[#2563EB]" /> Vélocité (50 %)
+                <Flame className="h-3 w-3 text-[#2563EB]" /> {t.velocityLabel}
               </p>
               <p className="mt-0.5 font-mono text-xs font-bold text-slate-900 dark:text-white">
-                {fmtNum(video.viewsPerDay)} vues/jour
+                {fmtNum(video.viewsPerDay)} {t.viewsPerDayUnit}
               </p>
               <p className="text-[10px] text-slate-500">
-                {fmtNum(video.viewCount)} vues · {fmtAge(video.daysSincePublished)}
+                {fmtNum(video.viewCount)} {t.viewsUnit} · {fmtAge(video.daysSincePublished)}
               </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/70">
               <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                <ThumbsUp className="h-3 w-3 text-emerald-500" /> Approbation (25 %)
+                <ThumbsUp className="h-3 w-3 text-emerald-500" /> {t.approvalLabel}
               </p>
               <p className="mt-0.5 font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                {video.likeRatioPct} % positif
+                {video.likeRatioPct} % {t.positivePct}
               </p>
               <p className="text-[10px] text-slate-500">
                 {fmtNum(video.likeCount)} likes
-                {video.dislikeCount !== null ? ` · ${fmtNum(video.dislikeCount)} dislikes` : " · ratio engagement"}
+                {video.dislikeCount !== null ? ` · ${fmtNum(video.dislikeCount)} dislikes` : ""}
               </p>
             </div>
 
             <div className={`rounded-2xl border px-3 py-2 ${sentimentMeta.cls}`}>
               <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
-                <sentimentMeta.Icon className="h-3 w-3" /> Avis IA · {sentimentMeta.label}
+                <sentimentMeta.Icon className="h-3 w-3" /> {t.sentimentLabel} · {sentimentMeta.label}
               </p>
               <p className="mt-0.5 line-clamp-1 text-[11px] font-semibold">
                 {video.sentimentReason}
               </p>
               <p className="text-[10px] opacity-80">
-                {fmtNum(video.commentCount)} commentaires
+                {fmtNum(video.commentCount)} {t.commentsUnit}
               </p>
             </div>
           </div>
@@ -1054,7 +1058,7 @@ function ResultCard({
             <button
               type="button"
               onClick={onToggleSave}
-              aria-label={isSaved ? "Retirer de la bibliothèque" : "Sauvegarder"}
+              aria-label={isSaved ? t.savedBtn : t.saveBtn}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
                 isSaved
                   ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
@@ -1062,7 +1066,7 @@ function ResultCard({
               }`}
             >
               {isSaved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
-              {isSaved ? "Sauvegardée" : "Sauvegarder"}
+              {isSaved ? t.savedBtn : t.saveBtn}
             </button>
             <a
               href={video.url}
@@ -1070,7 +1074,7 @@ function ResultCard({
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition-colors hover:border-[#2563EB]/40 hover:text-[#2563EB] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
             >
-              Ouvrir sur YouTube
+              {t.openYoutubeBtn}
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
             <button
@@ -1079,7 +1083,7 @@ function ResultCard({
               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2 text-xs font-bold text-white shadow-md transition-opacity hover:opacity-95"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              Regarder + Gemini
+              {t.watchGeminiBtn}
             </button>
           </div>
         </div>

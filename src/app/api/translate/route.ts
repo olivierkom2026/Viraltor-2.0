@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const GROQ_MODEL = "llama-3.3-70b-versatile";
+import { callViraltorAI } from "@/lib/viraltor/ai";
 
 const LANG_NAMES: Record<string, string> = {
   fr: "Français",
@@ -27,9 +25,8 @@ type ItemToTranslate = {
 
 /**
  * POST /api/translate
- * Traduit instantanément les résultats déjà affichés (titres, résumés IA,
- * raisons de sentiment) dès que l'utilisateur change de langue — sans
- * relancer de requête YouTube API.
+ * Traduit instantanément les titres, résumés IA et avis communauté des résultats
+ * affichés via Gemini (avec fallback Groq) dès que l'utilisateur change de langue.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
@@ -45,53 +42,26 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ items: [] });
   }
 
-  const groqKey = process.env.GROQ_API_KEY;
-  if (!groqKey) {
-    return NextResponse.json({
-      items: items.map((i) => ({
-        videoId: i.videoId,
-        translatedTitle: i.originalTitle,
-        aiSummary: i.aiSummary,
-        sentimentReason: i.sentimentReason,
-      })),
-    });
+  const ai = await callViraltorAI({
+    system: `Tu es un traducteur professionnel multilingue pour Viraltor. Traduis OBLIGATOIREMENT les champs (translatedTitle, aiSummary, sentimentReason) de CHAQUE élément en ${langName}, de façon naturelle, fluide et fidèle. Même si le texte d'origine est dans une autre langue, la sortie DOIT être 100 % en ${langName}.
+Réponds STRICTEMENT en JSON valide :
+{"items":[{"videoId":"...","translatedTitle":"...","aiSummary":"...","sentimentReason":"..."}]}`,
+    prompt: JSON.stringify(items),
+    jsonMode: true,
+    temperature: 0.15,
+    maxTokens: 2800,
+  });
+
+  if (!ai?.text) {
+    return NextResponse.json(
+      { error: "translate_failed", items: [] },
+      { status: 502 }
+    );
   }
 
   try {
-    const res = await fetch(GROQ_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        temperature: 0.15,
-        max_tokens: 2400,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: `Tu es un traducteur professionnel multilingue pour Viraltor. Traduis TOUS les champs (translatedTitle, aiSummary, sentimentReason) de chaque élément en ${langName} de façon naturelle, claire et fidèle. Même si le texte d'origine est dans une autre langue, la sortie DOIT être 100 % en ${langName}. Réponds STRICTEMENT en JSON : {"items":[{"videoId":"...","translatedTitle":"...","aiSummary":"...","sentimentReason":"..."}]}`,
-          },
-          {
-            role: "user",
-            content: JSON.stringify(items),
-          },
-        ],
-      }),
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      throw new Error(`Groq translate failed (${res.status})`);
-    }
-    const json = (await res.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
-    const raw = json.choices?.[0]?.message?.content;
-    if (!raw) throw new Error("Empty translation");
-    const parsed = JSON.parse(raw) as {
+    const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    const parsed = JSON.parse(cleaned) as {
       items?: {
         videoId: string;
         translatedTitle: string;
@@ -99,11 +69,13 @@ export async function POST(request: NextRequest) {
         sentimentReason: string;
       }[];
     };
-    return NextResponse.json({ items: parsed.items ?? [] });
-  } catch (e) {
-    console.error("[viraltor/translate] error:", e);
+    return NextResponse.json({
+      items: parsed.items ?? [],
+      provider: ai.provider,
+    });
+  } catch {
     return NextResponse.json(
-      { error: "translate_failed", items: [] },
+      { error: "translate_parse_failed", items: [] },
       { status: 502 }
     );
   }

@@ -22,6 +22,7 @@ import {
   Eye,
 } from "lucide-react";
 import type { ViraltorVideoResult } from "@/lib/viraltor/types";
+import { getDict } from "@/lib/viraltor/i18n";
 
 type StudyGuide = {
   keyTakeaways: string[];
@@ -68,25 +69,6 @@ const PLAYER_LANGS = [
   { code: "tr", label: "Türkçe" },
 ];
 
-const QUICK_PROMPTS = [
-  {
-    label: "Résumer la vidéo",
-    prompt: "Résume cette vidéo de façon claire et structurée : quel est le message principal ?",
-  },
-  {
-    label: "Outils & secrets cités",
-    prompt: "Quels sont les outils, méthodes, chiffres ou astuces clés mentionnés dans cette vidéo ?",
-  },
-  {
-    label: "Étapes concrètes",
-    prompt: "Donne-moi un plan d'action étape par étape pour appliquer ce que montre cette vidéo dès aujourd'hui.",
-  },
-  {
-    label: "Avis des commentaires",
-    prompt: "Que disent les commentaires de cette vidéo ? Y a-t-il des limites ou des précautions à connaître ?",
-  },
-];
-
 export function VideoWorkspaceModal({
   video,
   targetLang,
@@ -107,6 +89,7 @@ export function VideoWorkspaceModal({
   onClose: () => void;
 }) {
   const [activeLang, setActiveLang] = useState(targetLang);
+  const t = getDict(activeLang);
   const [activeTab, setActiveTab] = useState<"gemini" | "study">(
     enableAiChat ? "gemini" : "study"
   );
@@ -277,10 +260,10 @@ export function VideoWorkspaceModal({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-2.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                Score IA {video.scores.total}/100
+                {t.scoreAiLabel} {video.scores.total}/100
               </span>
               <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                Origine : {video.originalLang}
+                {t.originLabel} : {video.originalLang}
               </span>
               <span className="truncate text-xs font-medium text-slate-500 dark:text-slate-400">
                 {video.channelTitle}
@@ -324,7 +307,7 @@ export function VideoWorkspaceModal({
               }`}
             >
               {isSaved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">{isSaved ? "Sauvegardée" : "Sauvegarder"}</span>
+              <span className="hidden sm:inline">{isSaved ? t.savedBtn : t.saveBtn}</span>
             </button>
             <a
               href={video.url}
@@ -365,7 +348,7 @@ export function VideoWorkspaceModal({
             <div className="mt-4 grid grid-cols-3 gap-2.5">
               <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
                 <p className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-500">
-                  <Flame className="h-3 w-3 text-[#2563EB]" /> Vélocité
+                  <Flame className="h-3 w-3 text-[#2563EB]" /> {t.velocityLabel}
                 </p>
                 <p className="mt-1 font-mono text-sm font-bold text-slate-900 dark:text-white">
                   {video.viewsPerDay.toLocaleString("fr-FR")} / j
@@ -373,7 +356,7 @@ export function VideoWorkspaceModal({
               </div>
               <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
                 <p className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-500">
-                  <ThumbsUp className="h-3 w-3 text-emerald-500" /> Likes
+                  <ThumbsUp className="h-3 w-3 text-emerald-500" /> {t.approvalLabel}
                 </p>
                 <p className="mt-1 font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
                   {video.likeRatioPct} %
@@ -381,14 +364,14 @@ export function VideoWorkspaceModal({
               </div>
               <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
                 <p className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-500">
-                  <MessageSquare className="h-3 w-3 text-[#0EA5E9]" /> Avis IA
+                  <MessageSquare className="h-3 w-3 text-[#0EA5E9]" /> {t.sentimentLabel}
                 </p>
                 <p className="mt-1 font-mono text-sm font-bold capitalize text-slate-900 dark:text-white">
                   {video.sentiment === "positive"
-                    ? "Positif"
+                    ? t.sentimentPositive
                     : video.sentiment === "negative"
-                      ? "Négatif"
-                      : "Mitigé"}
+                      ? t.sentimentNegative
+                      : t.sentimentMixed}
                 </p>
               </div>
             </div>
@@ -408,7 +391,7 @@ export function VideoWorkspaceModal({
                   }`}
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  Demander à Gemini
+                  {t.tabGemini}
                 </button>
                 <button
                   type="button"
@@ -420,7 +403,7 @@ export function VideoWorkspaceModal({
                   }`}
                 >
                   <BookOpen className="h-3.5 w-3.5" />
-                  Fiche IA &amp; Audio
+                  {t.tabStudy}
                 </button>
               </div>
             )}
@@ -433,21 +416,21 @@ export function VideoWorkspaceModal({
                     <Sparkles className="h-4 w-4 text-[#2563EB] dark:text-[#38BDF8]" />
                     <div>
                       <p className="font-display text-xs font-extrabold text-slate-900 dark:text-white">
-                        Gemini · Assistant Vidéo
+                        {t.geminiTitle}
                       </p>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        Pose n&apos;importe quelle question en {activeLang.toUpperCase()} sur cette vidéo
+                        {t.geminiSub} ({activeLang.toUpperCase()})
                       </p>
                     </div>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 font-mono text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
-                    <Eye className="h-2.5 w-2.5" /> Analyse live
+                    <Eye className="h-2.5 w-2.5" /> {t.liveAnalysisBadge}
                   </span>
                 </div>
 
                 {/* Quick Prompt Chips (façon YouTube Ask) */}
                 <div className="mt-3 flex flex-wrap gap-1.5">
-                  {QUICK_PROMPTS.map((chip) => (
+                  {t.quickChips.map((chip) => (
                     <button
                       key={chip.label}
                       type="button"
@@ -466,10 +449,10 @@ export function VideoWorkspaceModal({
                     <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 p-5 text-center dark:border-slate-800">
                       <Sparkles className="h-6 w-6 text-[#0EA5E9]" />
                       <p className="mt-2 font-display text-xs font-bold text-slate-800 dark:text-slate-200">
-                        Clique sur une suggestion ou pose ta question
+                        {t.geminiEmptyTitle}
                       </p>
                       <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        Gemini analyse directement le contenu de la vidéo et te répond dans ta langue ({activeLang.toUpperCase()}).
+                        {t.geminiEmptySub} ({activeLang.toUpperCase()})
                       </p>
                     </div>
                   ) : (
@@ -495,7 +478,7 @@ export function VideoWorkspaceModal({
                       {asking && (
                         <div className="flex items-center gap-2 rounded-2xl border border-slate-200/80 bg-slate-50 px-3 py-2.5 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">
                           <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2563EB]" />
-                          Gemini analyse la vidéo et rédige sa réponse…
+                          {t.geminiThinking}
                         </div>
                       )}
                       <div ref={chatEndRef} />
@@ -515,7 +498,7 @@ export function VideoWorkspaceModal({
                     type="text"
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
-                    placeholder="Demander à Gemini à propos de cette vidéo…"
+                    placeholder={t.geminiPlaceholder}
                     className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                   />
                   <button
@@ -535,14 +518,14 @@ export function VideoWorkspaceModal({
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold uppercase tracking-wider text-[#2563EB] dark:text-[#38BDF8]">
                       <Volume2 className="h-4 w-4" />
-                      Audio &amp; Doublage IA ({activeLang.toUpperCase()})
+                      {t.audioTitle} ({activeLang.toUpperCase()})
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                      <Crown className="h-2.5 w-2.5" /> PRO bientôt
+                      <Crown className="h-2.5 w-2.5" /> {t.proSoon}
                     </span>
                   </div>
                   <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
-                    Synthèse vocale traduite en direct ({activeLang.toUpperCase()}) + sous-titres automatiques dans le lecteur.
+                    {t.audioSub}
                   </p>
                   <button
                     type="button"
@@ -553,12 +536,12 @@ export function VideoWorkspaceModal({
                     {speaking ? (
                       <>
                         <Square className="h-3.5 w-3.5 fill-current" />
-                        Arrêter la lecture audio
+                        {t.stopAudioBtn}
                       </>
                     ) : (
                       <>
                         <Volume2 className="h-4 w-4" />
-                        Écouter le résumé traduit en {activeLang.toUpperCase()}
+                        {t.listenAudioBtn} ({activeLang.toUpperCase()})
                       </>
                     )}
                   </button>
@@ -568,7 +551,7 @@ export function VideoWorkspaceModal({
                   {loadingStudy ? (
                     <div className="flex items-center gap-2.5 py-6 text-xs text-slate-500">
                       <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
-                      Gemini génère ta fiche IA en {activeLang.toUpperCase()}…
+                      {t.generatingStudy}
                     </div>
                   ) : study ? (
                     <>
@@ -576,7 +559,7 @@ export function VideoWorkspaceModal({
                         <div className="flex items-center justify-between">
                           <h3 className="flex items-center gap-1.5 font-display text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
                             <Sparkles className="h-3.5 w-3.5 text-[#2563EB]" />
-                            Points clés à retenir
+                            {t.keyTakeawaysTitle}
                           </h3>
                           {study.watchedVideo && (
                             <span className="font-mono text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
@@ -599,7 +582,7 @@ export function VideoWorkspaceModal({
 
                       <div className="border-t border-slate-200/80 pt-3.5 dark:border-slate-800">
                         <h3 className="font-display text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
-                          Plan d&apos;action rapide
+                          {t.actionPlanTitle}
                         </h3>
                         <ol className="mt-2 space-y-2">
                           {study.actionSteps.map((step, i) => (
