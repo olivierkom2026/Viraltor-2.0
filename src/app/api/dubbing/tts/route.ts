@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 
 export const maxDuration = 60;
 
-const TTS_MODEL = "gemini-2.5-flash-preview-tts";
+const TTS_MODELS = [
+  "gemini-2.5-flash-preview-tts",
+  "gemini-2.5-pro-preview-tts",
+] as const;
 
 /** Encapsule un buffer PCM 16-bit mono (24 kHz) dans un conteneur WAV standard */
 function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
@@ -38,9 +41,8 @@ function pickStudioVoice(gender?: string, ageGroup?: string, pace?: string): str
 
 /**
  * POST /api/dubbing/tts
- * Génère une voix studio naturelle HD via Gemini 2.5 Flash TTS.
- * IMPORTANT : envoie UNIQUEMENT le texte pur à prononcer (zéro instruction parasite
- * dans le texte) afin d'éliminer 100 % des répétitions ou bégaiements TTS.
+ * Génère une voix studio naturelle HD via Gemini TTS (Flash TTS → retry 429 → Pro TTS fallback).
+ * Envoie UNIQUEMENT le texte pur à prononcer pour 0 répétition.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
@@ -53,7 +55,7 @@ export async function POST(request: NextRequest) {
   const text = String(body.text ?? "")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 650);
+    .slice(0, 1200);
   if (!text) {
     return NextResponse.json({ error: "text_required" }, { status: 400 });
   }
@@ -64,78 +66,100 @@ export async function POST(request: NextRequest) {
   }
 
   const voiceName = pickStudioVoice(body.gender, body.ageGroup, body.pace);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  let lastStatus = 502;
+  let lastDetail = "";
 
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent?key=${encodeURIComponent(
-        apiKey
-      )}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text }] }],
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+  for (const model of TTS_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 32000);
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+            apiKey
+          )}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text }] }],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName },
+                  },
+                },
               },
-            },
-          },
-        }),
-        signal: controller.signal,
-        cache: "no-store",
-      }
-    );
+            }),
+            signal: controller.signal,
+            cache: "no-store",
+          }
+        );
 
-    if (!res.ok) {
-      return NextResponse.json({ error: "tts_upstream_error" }, { status: 502 });
-    }
+        if (res.status === 429 && attempt === 0) {
+          lastStatus = 429;
+          await new Promise((r) => setTimeout(r, 3500));
+          continue;
+        }
 
-    const json = (await res.json()) as {
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{
-            inlineData?: { mimeType?: string; data?: string };
+        if (!res.ok) {
+          lastStatus = res.status;
+          lastDetail = (await res.text().catch(() => "")).slice(0, 220);
+          break; // essaie le modèle suivant
+        }
+
+        const json = (await res.json()) as {
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{
+                inlineData?: { mimeType?: string; data?: string };
+              }>;
+            };
           }>;
         };
-      }>;
-    };
 
-    const inline = json.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-    if (!inline?.data) {
-      return NextResponse.json({ error: "tts_empty_audio" }, { status: 502 });
+        const inline = json.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (!inline?.data) {
+          lastDetail = "empty_inline_audio";
+          break;
+        }
+
+        const rawBuffer = Buffer.from(inline.data, "base64");
+        const mime = inline.mimeType || "audio/L16;codec=pcm;rate=24000";
+
+        if (/pcm|L16/i.test(mime)) {
+          const rateMatch = mime.match(/rate=(\d+)/i);
+          const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+          const wavBuffer = wrapPcmAsWav(rawBuffer, sampleRate);
+          return new NextResponse(new Uint8Array(wavBuffer), {
+            status: 200,
+            headers: {
+              "Content-Type": "audio/wav",
+              "X-Viraltor-TTS-Model": model,
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+
+        return new NextResponse(new Uint8Array(rawBuffer), {
+          status: 200,
+          headers: {
+            "Content-Type": mime,
+            "X-Viraltor-TTS-Model": model,
+            "Cache-Control": "no-store",
+          },
+        });
+      } catch (e) {
+        lastDetail = e instanceof Error ? e.message : "timeout";
+      } finally {
+        clearTimeout(timer);
+      }
     }
-
-    const rawBuffer = Buffer.from(inline.data, "base64");
-    const mime = inline.mimeType || "audio/L16;codec=pcm;rate=24000";
-
-    if (/pcm|L16/i.test(mime)) {
-      const rateMatch = mime.match(/rate=(\d+)/i);
-      const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-      const wavBuffer = wrapPcmAsWav(rawBuffer, sampleRate);
-      return new NextResponse(new Uint8Array(wavBuffer), {
-        status: 200,
-        headers: {
-          "Content-Type": "audio/wav",
-          "Cache-Control": "no-store",
-        },
-      });
-    }
-
-    return new NextResponse(new Uint8Array(rawBuffer), {
-      status: 200,
-      headers: {
-        "Content-Type": mime,
-        "Cache-Control": "no-store",
-      },
-    });
-  } catch {
-    return NextResponse.json({ error: "tts_timeout" }, { status: 504 });
-  } finally {
-    clearTimeout(timer);
   }
+
+  return NextResponse.json(
+    { error: "tts_upstream_error", status: lastStatus, detail: lastDetail },
+    { status: 502 }
+  );
 }

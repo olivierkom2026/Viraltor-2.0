@@ -613,27 +613,30 @@ export function VideoWorkspaceModal({
       playedSegsRef.current.clear();
       lastTimeRef.current = 0;
 
-      // Pré-génération des 6 premières pistes audio HD (en paires de 2) pour démarrer sans aucune coupure
-      const preloadCount = Math.min(6, allSegments.length);
+      // Pré-génération INTÉGRALE (100 % des pistes audio HD, 1 par 1 avec espacement doux)
+      // pour garantir ZERO silence, ZERO coupure et ZERO limite RPM pendant toute la lecture !
+      const preloadCount = allSegments.length;
       let readyCount = 0;
-      for (let i = 0; i < preloadCount; i += 2) {
+      let okAudioCount = 0;
+      for (let i = 0; i < preloadCount; i++) {
         if (dubAbortRef.current) return;
-        const pair = [i, i + 1].filter((idx) => idx < preloadCount);
-        await Promise.all(
-          pair.map((idx) =>
-            getSegmentAudioUrl(idx, allSegments, finalProfile).then((url) => {
-              readyCount += 1;
-              setDubProgress(60 + Math.round((readyCount / preloadCount) * 39));
-              setDubStatusText(
-                `${t.dubPreparingTitle} · ${readyCount}/${preloadCount} (${activeLang.toUpperCase()})`
-              );
-              return url;
-            })
-          )
+        const url = await getSegmentAudioUrl(i, allSegments, finalProfile);
+        readyCount += 1;
+        if (url) okAudioCount += 1;
+        setDubProgress(45 + Math.round((readyCount / preloadCount) * 54));
+        setDubStatusText(
+          `${t.dubPreparingTitle} · ${readyCount}/${preloadCount} (${activeLang.toUpperCase()})`
         );
+        // Pause douce entre les synthèses pour respecter le quota Gemini TTS sans erreur 429
+        if (i + 1 < preloadCount && !dubAbortRef.current) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
       }
 
       if (dubAbortRef.current) return;
+      if (okAudioCount === 0) {
+        throw new Error(t.dubErrorMsg);
+      }
 
       setDubProgress(100);
       try {
