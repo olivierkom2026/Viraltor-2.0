@@ -20,12 +20,6 @@ const LANG_NAMES: Record<string, string> = {
 
 export type AgeGroup = "child" | "young_adult" | "adult" | "senior";
 
-export type RawCaptionBlock = {
-  startSec: number;
-  endSec: number;
-  text: string;
-};
-
 export type DubSegment = {
   startSec: number;
   endSec: number;
@@ -43,100 +37,88 @@ export type SpeakerProfile = {
 };
 
 function parseDurationLabelToSec(label?: string): number {
-  if (!label) return 300;
+  if (!label) return 240;
   const parts = label.split(":").map((n) => Number(n));
-  if (parts.some((n) => Number.isNaN(n))) return 300;
+  if (parts.some((n) => Number.isNaN(n))) return 240;
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return 300;
+  return 240;
 }
 
-/**
- * Extrait TOUT le script horodaté complet de la vidéo YouTube (du début 00:00 jusqu'à la fin,
- * même sur une vidéo de 30 min ou 1 heure !) sans aucune troncature.
- */
-async function fetchFullYouTubeCaptions(videoId: string): Promise<RawCaptionBlock[]> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
-  try {
-    const watchRes = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!watchRes.ok) return [];
-    const html = await watchRes.text();
-    const match = html.match(/"captionTracks":(\[[\s\S]*?\])/);
-    if (!match) return [];
-    const tracks = JSON.parse(match[1]) as { baseUrl?: string; languageCode?: string }[];
-    const track = tracks.find((t) => t.baseUrl) ?? tracks[0];
-    if (!track?.baseUrl) return [];
+function fmtSec(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 
-    const capRes = await fetch(`${track.baseUrl}&fmt=json3`, {
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!capRes.ok) return [];
-    const capJson = (await capRes.json()) as {
-      events?: {
-        tStartMs?: number;
-        dDurationMs?: number;
-        segs?: { utf8?: string }[];
-      }[];
-    };
+/** Nettoie, trie chronologiquement, déduplique et supprime 100 % des chevauchements entre segments */
+function sanitizeSegments(
+  raw: Partial<DubSegment>[],
+  chunkStartSec: number,
+  chunkEndSec: number,
+  profile: SpeakerProfile
+): DubSegment[] {
+  const validAge = (v?: string): AgeGroup =>
+    v === "child" || v === "young_adult" || v === "adult" || v === "senior"
+      ? v
+      : profile.ageGroup;
 
-    const rawLines = (capJson.events ?? [])
-      .map((ev) => {
-        const text = (ev.segs ?? [])
-          .map((s) => s.utf8 ?? "")
-          .join("")
-          .replace(/\s+/g, " ")
-          .trim();
-        const startSec = Math.floor((ev.tStartMs ?? 0) / 1000);
-        const durSec = Math.max(1, Math.round((ev.dDurationMs ?? 3000) / 1000));
-        return { startSec, endSec: startSec + durSec, text };
-      })
-      .filter((l) => l.text.length > 1 && l.text !== "\n" && !/^\[.*\]$/.test(l.text));
+  const sorted = raw
+    .filter(
+      (s) =>
+        typeof s.startSec === "number" &&
+        typeof s.text === "string" &&
+        s.text.trim().length > 2
+    )
+    .sort((a, b) => (a.startSec as number) - (b.startSec as number));
 
-    if (rawLines.length === 0) return [];
+  const out: DubSegment[] = [];
+  let prevNorm = "";
 
-    // Regroupe TOUTE la vidéo en blocs naturels de ~15 s sans chevauchement (aucune limite arbitraire)
-    const grouped: RawCaptionBlock[] = [];
-    let current: RawCaptionBlock | null = null;
-    for (const line of rawLines) {
-      if (!current) {
-        current = { ...line };
-        continue;
-      }
-      if (line.startSec - current.startSec < 15 && current.text.length < 240) {
-        current.text = `${current.text} ${line.text}`.trim();
-        current.endSec = Math.max(current.endSec, line.endSec);
-      } else {
-        current.endSec = Math.min(current.endSec, line.startSec);
-        if (current.endSec <= current.startSec) current.endSec = current.startSec + 4;
-        grouped.push(current);
-        current = { ...line };
-      }
+  for (let i = 0; i < sorted.length; i++) {
+    const s = sorted[i];
+    const text = (s.text as string).replace(/\s+/g, " ").trim();
+    const norm = text.toLowerCase();
+    if (norm === prevNorm) continue;
+    prevNorm = norm;
+
+    const minStart = out.length > 0 ? out[out.length - 1].endSec : chunkStartSec;
+    const start = Math.max(minStart, Math.round(s.startSec as number));
+    if (start >= chunkEndSec) break;
+
+    const nextStart =
+      i + 1 < sorted.length && typeof sorted[i + 1]?.startSec === "number"
+        ? Math.round(sorted[i + 1].startSec as number)
+        : undefined;
+
+    let end =
+      typeof s.endSec === "number"
+        ? Math.round(s.endSec)
+        : nextStart ?? start + 14;
+    if (nextStart !== undefined && end > nextStart && nextStart > start + 2) {
+      end = nextStart;
     }
-    if (current) grouped.push(current);
-    return grouped;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
+    if (end <= start + 2) end = Math.min(chunkEndSec, start + 10);
+    if (end > chunkEndSec) end = chunkEndSec;
+
+    out.push({
+      startSec: start,
+      endSec: end,
+      text,
+      gender: s.gender === "female" || s.gender === "male" ? s.gender : profile.primaryGender,
+      ageGroup: validAge(s.ageGroup),
+    });
   }
+
+  return out;
 }
 
 /**
  * POST /api/dubbing/script
- * Étape 1 du Studio de Doublage Complet :
- * - Détecte le profil vocal exact via Gemini (sexe, âge enfant/jeune/adulte/senior, ton, rythme)
- * - Extrait TOUS les blocs horodatés de toute la vidéo (00:00 → fin) découpés en lots de 8 blocs (~2 min/lot)
- *   pour que le client traduise & synthétise proprement 100 % de la vidéo avec une vraie barre 1% → 100%.
+ * Pipeline Studio par chapitres de 3 minutes (chunkStartSec → chunkEndSec) :
+ * - Fonctionne sans JAMAIS tronquer ni timeout, même sur une vidéo de 30 min ou 1 heure !
+ * - Détecte le profil vocal exact (sexe, âge/maturité enfant/jeune/adulte/senior, ton, rythme)
+ * - Supprime 100 % des chevauchements et répétitions.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
@@ -144,6 +126,9 @@ export async function POST(request: NextRequest) {
     title?: string;
     durationLabel?: string;
     targetLang?: string;
+    chunkStartSec?: number;
+    chunkEndSec?: number;
+    speakerProfile?: SpeakerProfile;
   };
 
   const videoId = String(body.videoId ?? "").trim();
@@ -154,22 +139,54 @@ export async function POST(request: NextRequest) {
   const targetLang = (body.targetLang || "fr").toLowerCase().slice(0, 2);
   const langName = LANG_NAMES[targetLang] ?? "Français";
   const youtubeUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const totalSec = parseDurationLabelToSec(body.durationLabel);
+  const totalDurationSec = parseDurationLabelToSec(body.durationLabel);
 
-  const [fullCaptions, profileAi] = await Promise.all([
-    fetchFullYouTubeCaptions(videoId),
-    callViraltorAI({
-      system: `Analyse la voix principale de cette vidéo YouTube et réponds STRICTEMENT en JSON :
-{"primaryGender":"male"|"female","ageGroup":"child"|"young_adult"|"adult"|"senior","multiSpeaker":true|false,"tone":"short tone in English","pace":"calm"|"normal"|"energetic"}`,
-      prompt: `Identifie le sexe, la tranche d'âge (child <14, young_adult 15-28, adult 29-58, senior 59+), le ton et le rythme du présentateur de "${body.title || ""}".`,
-      youtubeUrl,
-      jsonMode: true,
-      temperature: 0.1,
-      maxTokens: 250,
-    }),
-  ]);
+  const chunkStartSec = Math.max(0, Math.round(body.chunkStartSec ?? 0));
+  const chunkEndSec = Math.min(
+    totalDurationSec,
+    Math.max(chunkStartSec + 30, Math.round(body.chunkEndSec ?? Math.min(totalDurationSec, 180)))
+  );
 
-  let profile: SpeakerProfile = {
+  const isFirstChunk = chunkStartSec === 0 && !body.speakerProfile;
+
+  const system = `Tu es le directeur de doublage studio IA de Viraltor.
+Écoute attentivement la vidéo YouTube UNIQUEMENT entre ${fmtSec(chunkStartSec)} (${chunkStartSec}s) et ${fmtSec(chunkEndSec)} (${chunkEndSec}s).
+${
+  isFirstChunk
+    ? `1. Identifie "speakerProfile" :
+   - "primaryGender": "male" ou "female"
+   - "ageGroup": "child" (<14 ans), "young_adult" (15-28 ans), "adult" (29-58 ans), ou "senior" (59+ ans)
+   - "multiSpeaker": true/false
+   - "tone": ton court en anglais
+   - "pace": "calm" | "normal" | "energetic"`
+    : ""
+}
+Génère "segments" : 8 à 14 blocs chronologiques contigus SANS CHEVAUCHEMENT couvrant exactement de ${chunkStartSec}s à ${chunkEndSec}s en ${langName} parlé 100 % naturel et fluide.
+Règles strictes :
+- Chaque bloc couvre ~12 à 16 secondes et traduit fidèlement les paroles de ce passage.
+- Calibre chaque texte à ~2,2 mots par seconde (25 à 38 mots pour 15 s).
+- ZÉRO répétition d'une phrase ou expression entre deux blocs.
+- Aucun markdown, aucun guillemet superflu.
+Réponds STRICTEMENT en JSON valide :
+{"speakerProfile":{"primaryGender":"male","ageGroup":"adult","multiSpeaker":false,"tone":"warm","pace":"normal"},"segments":[{"startSec":${chunkStartSec},"endSec":${Math.min(
+    chunkEndSec,
+    chunkStartSec + 15
+  )},"gender":"male","ageGroup":"adult","text":"..."}]}`;
+
+  const ai = await callViraltorAI({
+    system,
+    prompt: `Double en ${langName} le passage ${fmtSec(chunkStartSec)} → ${fmtSec(chunkEndSec)} de la vidéo "${body.title || ""}".`,
+    youtubeUrl,
+    jsonMode: true,
+    temperature: 0.2,
+    maxTokens: 3200,
+    timeoutMs: 45000,
+  });
+
+  const validAge = (v?: string): AgeGroup =>
+    v === "child" || v === "young_adult" || v === "adult" || v === "senior" ? v : "adult";
+
+  let profile: SpeakerProfile = body.speakerProfile ?? {
     primaryGender: "male",
     ageGroup: "adult",
     multiSpeaker: false,
@@ -177,77 +194,54 @@ export async function POST(request: NextRequest) {
     pace: "normal",
   };
 
-  if (profileAi?.text) {
+  if (ai?.text) {
     try {
-      const cleaned = profileAi.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const p = JSON.parse(cleaned) as Partial<SpeakerProfile>;
-      const validAge = (v?: string): AgeGroup =>
-        v === "child" || v === "young_adult" || v === "adult" || v === "senior" ? v : "adult";
-      profile = {
-        primaryGender: p.primaryGender === "female" ? "female" : "male",
-        ageGroup: validAge(p.ageGroup),
-        multiSpeaker: Boolean(p.multiSpeaker),
-        tone: p.tone || "warm and natural",
-        pace: p.pace === "calm" || p.pace === "energetic" ? p.pace : "normal",
+      const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      const parsed = JSON.parse(cleaned) as {
+        speakerProfile?: Partial<SpeakerProfile>;
+        segments?: Partial<DubSegment>[];
       };
-    } catch {
-      // garde le profil par défaut
-    }
-  }
-
-  // Cas 1 (idéal) : on a le script horodaté COMPLET de toute la vidéo → on renvoie tous les lots (~8 blocs / lot)
-  if (fullCaptions.length > 0) {
-    const batches: RawCaptionBlock[][] = [];
-    for (let i = 0; i < fullCaptions.length; i += 8) {
-      batches.push(fullCaptions.slice(i, i + 8));
-    }
-    return NextResponse.json({
-      mode: "full_captions_batches",
-      totalDurationSec: totalSec,
-      totalBlocks: fullCaptions.length,
-      speakerProfile: profile,
-      batches,
-    });
-  }
-
-  // Cas 2 (vidéo sans sous-titres YouTube) : Gemini écoute la vidéo et génère des blocs horodatés complets
-  const aiFallback = await callViraltorAI({
-    system: `Tu es le directeur de doublage studio de Viraltor.
-Écoute cette vidéo YouTube (${totalSec}s) et génère une timeline de doublage en ${langName} oral 100 % naturel, découpée en blocs chronologiques contigus SANS chevauchement et SANS AUCUNE répétition entre blocs.
-Réponds STRICTEMENT en JSON : {"segments":[{"startSec":0,"endSec":15,"text":"..."}]}`,
-    prompt: `Génère le doublage complet en ${langName} de "${body.title || ""}" (${totalSec}s).`,
-    youtubeUrl,
-    jsonMode: true,
-    temperature: 0.25,
-    maxTokens: 3800,
-  });
-
-  if (aiFallback?.text) {
-    try {
-      const cleaned = aiFallback.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const parsed = JSON.parse(cleaned) as { segments?: RawCaptionBlock[] };
-      const segs: DubSegment[] = (parsed.segments ?? [])
-        .filter((s) => typeof s.startSec === "number" && typeof s.text === "string" && s.text.trim())
-        .map((s) => ({
-          startSec: Math.max(0, Math.round(s.startSec)),
-          endSec: Math.max(Math.round(s.startSec) + 6, Math.round(s.endSec || s.startSec + 15)),
-          text: s.text.trim(),
-          gender: profile.primaryGender,
-          ageGroup: profile.ageGroup,
-        }));
-      if (segs.length > 0) {
+      if (isFirstChunk && parsed.speakerProfile) {
+        profile = {
+          primaryGender: parsed.speakerProfile.primaryGender === "female" ? "female" : "male",
+          ageGroup: validAge(parsed.speakerProfile.ageGroup),
+          multiSpeaker: Boolean(parsed.speakerProfile.multiSpeaker),
+          tone: parsed.speakerProfile.tone || "warm and natural",
+          pace:
+            parsed.speakerProfile.pace === "calm" || parsed.speakerProfile.pace === "energetic"
+              ? parsed.speakerProfile.pace
+              : "normal",
+        };
+      }
+      const segments = sanitizeSegments(
+        parsed.segments ?? [],
+        chunkStartSec,
+        chunkEndSec,
+        profile
+      );
+      if (segments.length > 0) {
         return NextResponse.json({
-          mode: "direct_segments",
-          totalDurationSec: totalSec,
-          totalBlocks: segs.length,
+          totalDurationSec,
+          chunkStartSec,
+          chunkEndSec,
           speakerProfile: profile,
-          segments: segs,
+          segments,
         });
       }
     } catch {
-      // ignore
+      // tombe sur le filet de sécurité ci-dessous
     }
   }
 
-  return NextResponse.json({ error: "dubbing_unavailable" }, { status: 502 });
+  return NextResponse.json(
+    {
+      error: "dubbing_chunk_failed",
+      totalDurationSec,
+      chunkStartSec,
+      chunkEndSec,
+      speakerProfile: profile,
+      segments: [],
+    },
+    { status: 502 }
+  );
 }

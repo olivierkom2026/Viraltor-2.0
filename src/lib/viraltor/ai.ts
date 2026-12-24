@@ -17,6 +17,7 @@ type CallOptions = {
   jsonMode?: boolean;
   temperature?: number;
   maxTokens?: number;
+  timeoutMs?: number;
 };
 
 async function callGeminiOnce(
@@ -61,7 +62,8 @@ async function callGeminiOnce(
   };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), includeVideo ? 20000 : 12000);
+  const timeout = opts.timeoutMs ?? (includeVideo ? 28000 : 14000);
+  const timer = setTimeout(() => controller.abort(), timeout);
 
   try {
     const res = await fetch(endpoint, {

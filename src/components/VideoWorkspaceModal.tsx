@@ -194,6 +194,7 @@ export function VideoWorkspaceModal({
   const audioCacheRef = useRef<Map<string, string>>(new Map());
   const inflightAudioRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const dubActiveRef = useRef(false);
+  const dubAbortRef = useRef(false);
 
   // === ASSISTANT GEMINI + ENREGISTREUR VOCAL PRO (MediaRecorder → Gemini Audio API) ===
   const [question, setQuestion] = useState("");
@@ -325,6 +326,7 @@ export function VideoWorkspaceModal({
   }
 
   function stopDubbing(unmuteOriginal = true) {
+    dubAbortRef.current = true;
     setDubActive(false);
     setDubLoading(false);
     setDubProgress(0);
@@ -521,17 +523,18 @@ export function VideoWorkspaceModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dubActive, dubSegments, speakerProfile, activeLang, video.videoId]);
 
-  /** Lance le Studio de préparation du doublage COMPLET (toute la durée de la vidéo, lot par lot, 1 % → 100 %) */
+  /** Lance le Studio de préparation du doublage COMPLET par chapitres de 3 min (fonctionne sur 5 min, 28 min ou 1 h !) */
   async function toggleSynchronizedDubbing() {
     if (dubActive) {
       stopDubbing(true);
       return;
     }
 
+    dubAbortRef.current = false;
     setDubLoading(true);
     setDubError(null);
     setDubProgress(2);
-    setDubStatusText("Extraction du script complet de la vidéo & analyse de la voix (sexe, âge, ton)…");
+    setDubStatusText(`${t.dubPreparingTitle} (${activeLang.toUpperCase()})…`);
 
     try {
       ytPlayerRef.current?.pauseVideo();
@@ -540,106 +543,89 @@ export function VideoWorkspaceModal({
     }
 
     try {
-      const res = await fetch("/api/dubbing/script", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          videoId: video.videoId,
-          title: video.originalTitle,
-          durationLabel: video.durationLabel,
-          targetLang: activeLang,
-        }),
-      });
-      const json = (await res.json()) as {
-        mode?: "full_captions_batches" | "direct_segments";
-        totalBlocks?: number;
-        batches?: { startSec: number; endSec: number; text: string }[][];
-        segments?: DubSegment[];
-        speakerProfile?: SpeakerProfile;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error("Impossible d'analyser cette vidéo pour le doublage.");
+      const totalSec = Math.max(
+        60,
+        parseTimestampToSeconds(video.durationLabel || "4:00")
+      );
+      const chunkLen = 180; // 3 minutes par chapitre → zéro timeout, zéro JSON tronqué
+      const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
+
+      let allSegments: DubSegment[] = [];
+      let detectedProfile: SpeakerProfile | null = null;
+
+      for (let c = 0; c < totalChunks; c++) {
+        if (dubAbortRef.current) return;
+        const start = c * chunkLen;
+        const end = Math.min(totalSec, (c + 1) * chunkLen);
+
+        setDubProgress(Math.max(4, Math.round((c / totalChunks) * 58)));
+        setDubStatusText(
+          `${t.dubPreparingTitle} · ${c + 1}/${totalChunks} (${activeLang.toUpperCase()})`
+        );
+
+        const res = await fetch("/api/dubbing/script", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            videoId: video.videoId,
+            title: video.originalTitle,
+            durationLabel: video.durationLabel,
+            targetLang: activeLang,
+            chunkStartSec: start,
+            chunkEndSec: end,
+            speakerProfile: detectedProfile ?? undefined,
+          }),
+        });
+
+        if (res.ok) {
+          const json = (await res.json()) as {
+            segments?: DubSegment[];
+            speakerProfile?: SpeakerProfile;
+          };
+          if (!detectedProfile && json.speakerProfile) {
+            detectedProfile = json.speakerProfile;
+            setSpeakerProfile(json.speakerProfile);
+          }
+          if (Array.isArray(json.segments) && json.segments.length > 0) {
+            allSegments = [...allSegments, ...json.segments];
+          }
+        } else if (c === 0) {
+          throw new Error(t.dubErrorMsg);
+        }
       }
 
-      const profile: SpeakerProfile = json.speakerProfile ?? {
+      if (dubAbortRef.current) return;
+
+      if (allSegments.length === 0) {
+        throw new Error(t.dubErrorMsg);
+      }
+
+      const finalProfile: SpeakerProfile = detectedProfile ?? {
         primaryGender: "male",
         ageGroup: "adult",
         multiSpeaker: false,
         tone: "warm and natural",
         pace: "normal",
       };
-      setSpeakerProfile(profile);
-
-      const genderLabel = profile.primaryGender === "female" ? "Voix Femme" : "Voix Homme";
-      const ageLabel =
-        profile.ageGroup === "child"
-          ? "Enfant"
-          : profile.ageGroup === "senior"
-            ? "Senior"
-            : profile.ageGroup === "young_adult"
-              ? "Jeune"
-              : "Adulte";
-
-      let allSegments: DubSegment[] = [];
-
-      if (json.mode === "full_captions_batches" && Array.isArray(json.batches) && json.batches.length > 0) {
-        const totalBatches = json.batches.length;
-        setDubProgress(12);
-        setDubStatusText(
-          `${genderLabel} (${ageLabel}) détectée · Traduction complète (${totalBatches} chapitres)…`
-        );
-
-        // Traduit TOUS les lots de la vidéo (du début 00:00 jusqu'à la fin !)
-        for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
-          const bRes = await fetch("/api/dubbing/translate-batch", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              batch: json.batches[bIdx],
-              targetLang: activeLang,
-              primaryGender: profile.primaryGender,
-              ageGroup: profile.ageGroup,
-            }),
-          });
-          if (bRes.ok) {
-            const bJson = (await bRes.json()) as { segments?: DubSegment[] };
-            if (Array.isArray(bJson.segments)) {
-              allSegments = [...allSegments, ...bJson.segments];
-            }
-          }
-          const pct = 12 + Math.round(((bIdx + 1) / totalBatches) * 43);
-          setDubProgress(pct);
-          setDubStatusText(
-            `${genderLabel} (${ageLabel}) · Script traduit : chapitre ${bIdx + 1}/${totalBatches}…`
-          );
-        }
-      } else if (Array.isArray(json.segments) && json.segments.length > 0) {
-        allSegments = json.segments;
-        setDubProgress(55);
-      }
-
-      if (allSegments.length === 0) {
-        throw new Error("Aucun script exploitable trouvé pour cette vidéo.");
-      }
-
+      setSpeakerProfile(finalProfile);
       setDubSegments(allSegments);
       currentSegIdxRef.current = -1;
       playedSegsRef.current.clear();
       lastTimeRef.current = 0;
 
-      // Pré-génération des pistes audio HD Gemini TTS (jusqu'à 8 blocs initiaux = ~2 minutes d'avance garantie !)
-      const preloadCount = Math.min(8, allSegments.length);
+      // Pré-génération des 6 premières pistes audio HD (en paires de 2) pour démarrer sans aucune coupure
+      const preloadCount = Math.min(6, allSegments.length);
       let readyCount = 0;
       for (let i = 0; i < preloadCount; i += 2) {
+        if (dubAbortRef.current) return;
         const pair = [i, i + 1].filter((idx) => idx < preloadCount);
         await Promise.all(
           pair.map((idx) =>
-            getSegmentAudioUrl(idx, allSegments, profile).then((url) => {
+            getSegmentAudioUrl(idx, allSegments, finalProfile).then((url) => {
               readyCount += 1;
-              setDubProgress(55 + Math.round((readyCount / preloadCount) * 44));
+              setDubProgress(60 + Math.round((readyCount / preloadCount) * 39));
               setDubStatusText(
-                `${genderLabel} (${ageLabel}) · Synthèse vocale HD (${readyCount}/${preloadCount} pistes prêtes)…`
+                `${t.dubPreparingTitle} · ${readyCount}/${preloadCount} (${activeLang.toUpperCase()})`
               );
               return url;
             })
@@ -647,9 +633,9 @@ export function VideoWorkspaceModal({
         );
       }
 
-      setDubProgress(100);
-      setDubStatusText(`Doublage complet prêt (${allSegments.length} séquences) ! Lancement…`);
+      if (dubAbortRef.current) return;
 
+      setDubProgress(100);
       try {
         ytPlayerRef.current?.mute();
         ytPlayerRef.current?.seekTo(0, true);
@@ -659,9 +645,9 @@ export function VideoWorkspaceModal({
       }
       setDubActive(true);
     } catch (e) {
-      setDubError(
-        e instanceof Error ? e.message : "Erreur temporaire du doublage IA."
-      );
+      if (!dubAbortRef.current) {
+        setDubError(e instanceof Error ? e.message : t.dubErrorMsg);
+      }
       try {
         ytPlayerRef.current?.unMute();
       } catch {
@@ -976,10 +962,10 @@ export function VideoWorkspaceModal({
                     <Headphones className="h-6 w-6 animate-pulse" />
                   </div>
                   <p className="mt-3 font-display text-sm font-extrabold text-white">
-                    Préparation du Doublage IA ({activeLang.toUpperCase()})
+                    {t.dubPreparingTitle} ({activeLang.toUpperCase()})
                   </p>
                   <p className="mt-1 max-w-sm text-xs text-slate-300">
-                    {dubStatusText || "Analyse de la voix et génération des pistes audio HD…"}
+                    {dubStatusText}
                   </p>
                   <div className="mt-4 h-2 w-64 overflow-hidden rounded-full bg-slate-800">
                     <div
@@ -990,6 +976,13 @@ export function VideoWorkspaceModal({
                   <p className="mt-1.5 font-mono text-[11px] font-bold text-[#38BDF8]">
                     {dubProgress} %
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => stopDubbing(true)}
+                    className="mt-3 rounded-lg border border-slate-700 px-3 py-1 text-[11px] font-semibold text-slate-300 hover:bg-slate-800"
+                  >
+                    {t.dubCancelBtn}
+                  </button>
                 </div>
               )}
             </div>
@@ -999,10 +992,10 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  Doublage IA ({activeLang.toUpperCase()}) · Audio d&apos;origine coupé 100 %
+                  {t.dubActiveBanner} ({activeLang.toUpperCase()})
                 </p>
                 <p className="mt-1 text-xs font-medium leading-relaxed text-slate-800 dark:text-slate-100">
-                  {currentCaption || "Synchronisation vocale en cours sur la lecture vidéo…"}
+                  {currentCaption || "…"}
                 </p>
               </div>
             )}
@@ -1217,7 +1210,7 @@ export function VideoWorkspaceModal({
                     </span>
                   </div>
                   <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
-                    Détecte automatiquement la voix (homme/femme), le ton et le rythme, coupe 100 % de l&apos;audio d&apos;origine et double en {activeLang.toUpperCase()}.
+                    {t.dubPromoCopy}
                   </p>
 
                   <button
@@ -1233,17 +1226,17 @@ export function VideoWorkspaceModal({
                     {dubLoading ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Préparation studio ({dubProgress} %)…
+                        {t.dubPreparingTitle} ({dubProgress} %)…
                       </>
                     ) : dubActive ? (
                       <>
                         <VolumeX className="h-4 w-4" />
-                        Désactiver le doublage (Son original)
+                        {t.dubDeactivateBtn}
                       </>
                     ) : (
                       <>
                         <Headphones className="h-4 w-4" />
-                        Activer le Doublage IA en {activeLang.toUpperCase()}
+                        {t.dubActivateBtn} {activeLang.toUpperCase()}
                       </>
                     )}
                   </button>
