@@ -170,58 +170,88 @@ type RawYtVideo = {
   commentCount: number;
 };
 
-const ACCEPT_LANG_HEADER: Record<string, string> = {
-  fr: "fr-FR,fr;q=0.9",
-  en: "en-US,en;q=0.9",
-  es: "es-ES,es;q=0.9",
-  pt: "pt-BR,pt;q=0.9",
-  de: "de-DE,de;q=0.9",
-  it: "it-IT,it;q=0.9",
-  ar: "ar-SA,ar;q=0.9",
-  hi: "hi-IN,hi;q=0.9",
-  zh: "zh-CN,zh;q=0.9",
-  ja: "ja-JP,ja;q=0.9",
-  ko: "ko-KR,ko;q=0.9",
-  tr: "tr-TR,tr;q=0.9",
+const INNERTUBE_LOCALE: Record<string, { hl: string; gl: string }> = {
+  fr: { hl: "fr", gl: "FR" },
+  en: { hl: "en", gl: "US" },
+  es: { hl: "es", gl: "ES" },
+  pt: { hl: "pt", gl: "BR" },
+  de: { hl: "de", gl: "DE" },
+  it: { hl: "it", gl: "IT" },
+  ar: { hl: "ar", gl: "SA" },
+  hi: { hl: "hi", gl: "IN" },
+  zh: { hl: "zh-CN", gl: "TW" },
+  ja: { hl: "ja", gl: "JP" },
+  ko: { hl: "ko", gl: "KR" },
+  tr: { hl: "tr", gl: "TR" },
 };
 
+function extractInnertubeVideoIds(node: unknown, out: string[], seen: Set<string>, limit: number): void {
+  if (!node || typeof node !== "object" || out.length >= limit) return;
+  const rec = node as Record<string, unknown>;
+  const vr = rec.videoRenderer as Record<string, unknown> | undefined;
+  if (vr && typeof vr.videoId === "string" && vr.videoId.length === 11) {
+    if (!seen.has(vr.videoId)) {
+      seen.add(vr.videoId);
+      out.push(vr.videoId);
+    }
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (out.length >= limit) break;
+      extractInnertubeVideoIds(item, out, seen, limit);
+    }
+  } else {
+    for (const key of Object.keys(rec)) {
+      if (out.length >= limit) break;
+      extractInnertubeVideoIds(rec[key], out, seen, limit);
+    }
+  }
+}
+
 /**
- * Découverte YouTube publique (0 unité de quota search.list) :
- * Récupère les vrais IDs de vidéos YouTube dans chaque langue,
- * puis enrichit les stats via l'API officielle videos.list (1 unité pour 50 vidéos).
+ * Découverte YouTube Innertube JSON (0 unité de quota search.list, zéro blocage cookie/HTML) :
+ * Exécute la recherche YouTube nativement pour CHAQUE langue et région (hl/gl) parmi les 12 langues
+ * prises en charge par Viraltor, puis enrichit les stats via l'API officielle videos.list.
  */
 async function discoverYouTubeWebIds(
   q: SearchQuerySpec,
   limit: number
 ): Promise<{ videoId: string; queryLang: string }[]> {
+  const locale = INNERTUBE_LOCALE[q.lang] ?? { hl: "en", gl: "US" };
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const spParam = q.recentOnly ? "&sp=EgIIBQ%253D%253D" : ""; // EgIIBQ== = Cette année
-    const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(
-      q.query
-    )}${spParam}`;
-    const res = await fetch(url, {
+    const payload: Record<string, unknown> = {
+      context: {
+        client: {
+          clientName: "WEB",
+          clientVersion: "2.20240726.00.00",
+          hl: locale.hl,
+          gl: locale.gl,
+        },
+      },
+      query: q.query,
+    };
+    if (q.recentOnly) {
+      payload.params = "EgIIBQ%3D%3D"; // Cette année
+    }
+
+    const res = await fetch("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
       headers: {
+        "Content-Type": "application/json",
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept-Language": ACCEPT_LANG_HEADER[q.lang] ?? "en-US,en;q=0.9",
       },
+      body: JSON.stringify(payload),
       signal: controller.signal,
       cache: "no-store",
     });
     if (!res.ok) return [];
-    const html = await res.text();
+    const json = await res.json();
     const ids: string[] = [];
-    const seenLocal = new Set<string>();
-    const regex = /"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"/g;
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(html)) !== null && ids.length < limit) {
-      if (!seenLocal.has(m[1])) {
-        seenLocal.add(m[1]);
-        ids.push(m[1]);
-      }
-    }
+    extractInnertubeVideoIds(json, ids, new Set<string>(), limit);
     return ids.map((videoId) => ({ videoId, queryLang: q.lang }));
   } catch {
     return [];
