@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callViraltorAI } from "@/lib/viraltor/ai";
 
+export const maxDuration = 60;
+
 const LANG_NAMES: Record<string, string> = {
   fr: "Français",
   en: "English",

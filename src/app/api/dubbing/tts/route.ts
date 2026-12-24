@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
+export const maxDuration = 60;
+
 const TTS_MODEL = "gemini-2.5-flash-preview-tts";
 
 /** Encapsule un buffer PCM 16-bit mono (24 kHz par défaut) dans un conteneur WAV standard lisible par tous les navigateurs */

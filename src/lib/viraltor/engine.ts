@@ -176,62 +176,58 @@ async function runBatchedSearch(
   const seen = new Map<string, string>();
   let quotaExceeded = false;
 
-  // Exécution par vagues de 4 pour éviter les rafales rejetées par YouTube API
-  const chunkSize = 4;
-  for (let i = 0; i < queries.length; i += chunkSize) {
-    const chunk = queries.slice(i, i + chunkSize);
-    const results = await Promise.all(
-      chunk.map(async (q) => {
-        const params = new URLSearchParams({
-          part: "snippet",
-          type: "video",
-          q: q.query,
-          maxResults: String(q.recentOnly ? 8 : maxPerQuery),
-          order: "relevance",
-          key: apiKey,
-        });
-        if (!relaxed) {
-          params.set("videoEmbeddable", "true");
-        }
-        if (!q.borderless && !relaxed && q.lang && q.lang !== "global") {
-          params.set("relevanceLanguage", q.lang);
-        }
-        if (q.recentOnly && !relaxed) {
-          params.set("publishedAfter", oneYearAgoIso);
-        }
-
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 7000);
-        try {
-          const res = await fetch(`${YT_BASE}/search?${params.toString()}`, {
-            signal: controller.signal,
-            cache: "no-store",
-          });
-          if (res.status === 403) {
-            const errTxt = await res.text().catch(() => "");
-            if (/quota/i.test(errTxt)) quotaExceeded = true;
-            return [];
-          }
-          if (!res.ok) return [];
-          const json = (await res.json()) as {
-            items?: { id?: { videoId?: string } }[];
-          };
-          return (json.items ?? [])
-            .map((it) => it.id?.videoId)
-            .filter((id): id is string => Boolean(id))
-            .map((videoId) => ({ videoId, queryLang: q.lang }));
-        } catch {
-          return [];
-        } finally {
-          clearTimeout(timer);
-        }
-      })
-    );
-
-    for (const batch of results) {
-      for (const item of batch) {
-        if (!seen.has(item.videoId)) seen.set(item.videoId, item.queryLang);
+  // Exécution en 1 seule vague parallèle (avec timeout 5 s par requête) pour une vitesse maximale
+  const results = await Promise.all(
+    queries.map(async (q) => {
+      const params = new URLSearchParams({
+        part: "snippet",
+        type: "video",
+        q: q.query,
+        maxResults: String(q.recentOnly ? 10 : maxPerQuery),
+        order: "relevance",
+        key: apiKey,
+      });
+      if (!relaxed) {
+        params.set("videoEmbeddable", "true");
       }
+      if (!q.borderless && !relaxed && q.lang && q.lang !== "global") {
+        params.set("relevanceLanguage", q.lang);
+      }
+      if (q.recentOnly && !relaxed) {
+        params.set("publishedAfter", oneYearAgoIso);
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(`${YT_BASE}/search?${params.toString()}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (res.status === 403) {
+          const errTxt = await res.text().catch(() => "");
+          if (/quota/i.test(errTxt)) quotaExceeded = true;
+          return [];
+        }
+        if (!res.ok) return [];
+        const json = (await res.json()) as {
+          items?: { id?: { videoId?: string } }[];
+        };
+        return (json.items ?? [])
+          .map((it) => it.id?.videoId)
+          .filter((id): id is string => Boolean(id))
+          .map((videoId) => ({ videoId, queryLang: q.lang }));
+      } catch {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  for (const batch of results) {
+    for (const item of batch) {
+      if (!seen.has(item.videoId)) seen.set(item.videoId, item.queryLang);
     }
   }
 
@@ -486,7 +482,7 @@ export async function runViraltorSearch(options: {
     searchedQueries,
     shortFallbackEn,
     query,
-    worldwide ? 6 : 12
+    worldwide ? 8 : 15
   );
 
   if (rawVideos.length === 0) {
@@ -509,23 +505,23 @@ export async function runViraltorSearch(options: {
     return { video: v, days, viewsPerDay: v.viewCount / days };
   });
 
-  // Pool final de 15 vidéos : Top 11 par vélocité mondiale + jusqu'à 4 pépites récentes (< 365 j)
-  const byVelocity = [...scoredPool].sort((a, b) => b.viewsPerDay - a.viewsPerDay);
-  const topGlobal = byVelocity.slice(0, 11);
-  const chosenIds = new Set(topGlobal.map((x) => x.video.videoId));
-  const topRecent = byVelocity
-    .filter((x) => x.days <= 365 && !chosenIds.has(x.video.videoId))
-    .slice(0, 4);
-  const withVelocity = [...topGlobal, ...topRecent];
+  // Pool complet jusqu'à 50 vidéos scorées en arrière-plan (permet aux filtres
+  // Date de création de la chaîne / 90 jours / 2 ans de toujours piocher dans les 50 meilleures !)
+  const fullPool = [...scoredPool]
+    .sort((a, b) => b.viewsPerDay - a.viewsPerDay)
+    .slice(0, 50);
+
+  // Analyse approfondie (RYD + Commentaires + Gemini IA) sur le Top 14 pour rester ultra-rapide (~4 s)
+  const deepSlice = fullPool.slice(0, 14);
 
   const [channelDates, rydResults, commentsResults] = await Promise.all([
-    fetchChannelCreationDates(withVelocity.map((x) => x.video.channelId)),
-    Promise.all(withVelocity.map((x) => fetchDislikes(x.video.videoId))),
-    Promise.all(withVelocity.map((x) => fetchTopComments(x.video.videoId, 6))),
+    fetchChannelCreationDates(fullPool.map((x) => x.video.channelId)),
+    Promise.all(deepSlice.map((x) => fetchDislikes(x.video.videoId))),
+    Promise.all(deepSlice.map((x) => fetchTopComments(x.video.videoId, 6))),
   ]);
 
   const aiMap = await analyzeVideosWithAi(
-    withVelocity.map((x, idx) => ({
+    deepSlice.map((x, idx) => ({
       video: x.video,
       comments: commentsResults[idx],
     })),
@@ -533,12 +529,12 @@ export async function runViraltorSearch(options: {
     query
   );
 
-  const maxLogVel = Math.max(1, ...withVelocity.map((x) => Math.log10(x.viewsPerDay + 1)));
+  const maxLogVel = Math.max(1, ...fullPool.map((x) => Math.log10(x.viewsPerDay + 1)));
 
-  const results: ViraltorVideoResult[] = withVelocity.map((item, idx) => {
+  const results: ViraltorVideoResult[] = fullPool.map((item, idx) => {
     const v = item.video;
-    const ryd = rydResults[idx];
-    const comments = commentsResults[idx];
+    const ryd = idx < deepSlice.length ? rydResults[idx] : null;
+    const comments = idx < deepSlice.length ? commentsResults[idx] : [];
     const ai = aiMap.get(v.videoId);
 
     const logVel = Math.log10(item.viewsPerDay + 1);

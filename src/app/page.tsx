@@ -144,6 +144,7 @@ export default function ViraltorWorkspacePage() {
   const [channelAgeFilter, setChannelAgeFilter] = useState<ChannelAgeFilter>("all");
   const [recencyFilter, setRecencyFilter] = useState<RecencyFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("score");
+  const [visibleCount, setVisibleCount] = useState<number>(12);
   const [showOriginalMap, setShowOriginalMap] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -276,6 +277,7 @@ export default function ViraltorWorkspacePage() {
     setChannelAgeFilter("all");
     setRecencyFilter("all");
     setSortMode("score");
+    setVisibleCount(12);
 
     // Enregistre dans l'historique récent
     setHistory((prev) => {
@@ -842,7 +844,7 @@ export default function ViraltorWorkspacePage() {
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {displayedResults.map((video, idx) => (
+                      {displayedResults.slice(0, visibleCount).map((video, idx) => (
                         <ResultCard
                           key={video.videoId}
                           video={video}
@@ -864,6 +866,17 @@ export default function ViraltorWorkspacePage() {
                           }
                         />
                       ))}
+                      {displayedResults.length > visibleCount && (
+                        <div className="pt-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setVisibleCount((n) => n + 12)}
+                            className="inline-flex items-center gap-2 rounded-2xl border border-[#2563EB]/30 bg-white px-5 py-2.5 text-xs font-bold text-[#2563EB] shadow-sm transition-all hover:bg-[#2563EB] hover:text-white dark:border-[#38BDF8]/30 dark:bg-slate-900 dark:text-[#38BDF8] dark:hover:bg-[#38BDF8] dark:hover:text-slate-950"
+                          >
+                            + Voir plus ({visibleCount} / {displayedResults.length})
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </section>

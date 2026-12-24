@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { runViraltorSearch } from "@/lib/viraltor/engine";
 import { getSupabaseClient } from "@/lib/supabase";
 
+export const maxDuration = 60;
+
 /**
  * POST /api/search
  * Body: { query: string, targetLang?: string, worldwide?: boolean }
