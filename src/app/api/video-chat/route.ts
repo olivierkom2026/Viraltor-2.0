@@ -20,8 +20,9 @@ const LANG_NAMES: Record<string, string> = {
 
 /**
  * POST /api/video-chat
- * Assistant « Demander à Gemini » intégré directement au lecteur vidéo Viraltor 2.0 :
- * Gemini analyse nativement la vidéo YouTube (audio + contenu) et répond dans la langue choisie.
+ * Assistant « Demander à Gemini » façon YouTube Ask :
+ * analyse nativement la vidéo YouTube et renvoie SYSTÉMATIQUEMENT des horodatages [MM:SS]
+ * cliquables qui font avancer directement le lecteur au moment exact.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
@@ -49,21 +50,21 @@ export async function POST(request: NextRequest) {
       : undefined;
 
   const commentsSnippet = (body.topComments ?? []).slice(0, 4).join(" | ");
-  const system = `Tu es l'assistant IA Gemini intégré au lecteur vidéo Viraltor (façon « Demander » sur YouTube).
-Règles strictes :
-- Réponds TOUJOURS en ${langName}, même si la vidéo est dans une autre langue.
-- Appuie-toi en priorité sur le contenu réel de la vidéo YouTube fournie (et les commentaires si pertinents).
-- Sois précis, concret, structuré et actionnable (4 à 6 phrases ou quelques puces courtes, pas de blabla).
-- Si l'utilisateur demande des outils, étapes ou secrets mentionnés dans la vidéo, cite-les clairement.
-Contexte vidéo : "${body.title || body.originalTitle || ""}". Résumé : ${body.aiSummary || ""}. Retours communauté : ${commentsSnippet}`;
+  const system = `Tu es l'assistant vidéo Gemini intégré au lecteur Viraltor, conçu pour fonctionner EXACTEMENT comme « Demander » sur YouTube (et en mieux).
+Règles OBLIGATOIRES :
+1. Réponds TOUJOURS en ${langName}, même si la vidéo est dans une autre langue.
+2. Appuie-toi directement sur le contenu audio et visuel réel de la vidéo YouTube fournie.
+3. INCLUS SYSTÉMATIQUEMENT les horodatages exacts de la vidéo au format [MM:SS] (ex. [00:45], [02:30], [08:12]) à côté de chaque moment clé, résumé, conseil, outil ou décision mentionnée — même si l'utilisateur ne demande pas explicitement les timestamps ! Ces horodatages deviennent des boutons cliquables qui déplacent le lecteur vidéo.
+4. Structure ta réponse de façon claire avec des puces courtes et précises (ex. • [01:15] Explication concise…).
+Contexte vidéo : "${body.title || body.originalTitle || ""}". Résumé : ${body.aiSummary || ""}. Commentaires : ${commentsSnippet}`;
 
   const result = await callViraltorAI({
     system,
-    prompt: question.slice(0, 600),
+    prompt: question.slice(0, 800),
     history: Array.isArray(body.history) ? body.history : undefined,
     youtubeUrl,
-    temperature: 0.35,
-    maxTokens: 650,
+    temperature: 0.3,
+    maxTokens: 900,
   });
 
   if (!result) {

@@ -4,7 +4,22 @@ export const maxDuration = 60;
 
 const TTS_MODEL = "gemini-2.5-flash-preview-tts";
 
-/** Encapsule un buffer PCM 16-bit mono (24 kHz par défaut) dans un conteneur WAV standard lisible par tous les navigateurs */
+const LANG_NAMES: Record<string, string> = {
+  fr: "French",
+  en: "English",
+  es: "Spanish",
+  pt: "Portuguese",
+  de: "German",
+  it: "Italian",
+  ar: "Arabic",
+  hi: "Hindi",
+  zh: "Chinese",
+  ja: "Japanese",
+  ko: "Korean",
+  tr: "Turkish",
+};
+
+/** Encapsule un buffer PCM 16-bit mono (24 kHz) dans un conteneur WAV standard */
 function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
   const byteRate = (sampleRate * channels * bitsPerSample) / 8;
   const blockAlign = (channels * bitsPerSample) / 8;
@@ -14,7 +29,7 @@ function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSamp
   header.write("WAVE", 8);
   header.write("fmt ", 12);
   header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 20);
   header.writeUInt16LE(channels, 22);
   header.writeUInt32LE(sampleRate, 24);
   header.writeUInt32LE(byteRate, 28);
@@ -25,17 +40,28 @@ function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSamp
   return Buffer.concat([header, pcm]);
 }
 
+function pickStudioVoice(gender?: string, pace?: string): string {
+  if (gender === "female") {
+    return pace === "energetic" ? "Zephyr" : "Aoede";
+  }
+  return pace === "energetic" ? "Puck" : "Charon";
+}
+
 /**
  * POST /api/dubbing/tts
- * Génère une piste audio vocale naturelle HD via Gemini 2.5 Flash TTS pour un segment doublé.
+ * Génère une voix studio naturelle HD via Gemini 2.5 Flash TTS
+ * en respectant le sexe du présentateur (homme/femme), son ton et son rythme.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
     text?: string;
-    voiceName?: string;
+    gender?: "male" | "female";
+    tone?: string;
+    pace?: "calm" | "normal" | "energetic";
+    targetLang?: string;
   };
 
-  const text = String(body.text ?? "").trim().slice(0, 600);
+  const text = String(body.text ?? "").trim().slice(0, 650);
   if (!text) {
     return NextResponse.json({ error: "text_required" }, { status: 400 });
   }
@@ -45,9 +71,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "gemini_key_missing" }, { status: 503 });
   }
 
-  const voiceName = body.voiceName || "Kore";
+  const voiceName = pickStudioVoice(body.gender, body.pace);
+  const langName = LANG_NAMES[(body.targetLang || "fr").toLowerCase().slice(0, 2)] ?? "French";
+  const toneDesc = body.tone || "warm, natural, human and conversational";
+  const styledPrompt = `Speak naturally in ${langName} like a charismatic human YouTube presenter with a ${toneDesc} tone, smooth breathing and fluid pacing:\n\n${text}`;
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 16000);
+  const timer = setTimeout(() => controller.abort(), 18000);
 
   try {
     const res = await fetch(
@@ -58,7 +88,7 @@ export async function POST(request: NextRequest) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text }] }],
+          contents: [{ parts: [{ text: styledPrompt }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {

@@ -22,8 +22,8 @@ import {
   BookOpen,
   Eye,
   Mic,
-  MicOff,
   Headphones,
+  Play,
 } from "lucide-react";
 import type { ViraltorVideoResult } from "@/lib/viraltor/types";
 import { getDict } from "@/lib/viraltor/i18n";
@@ -47,6 +47,15 @@ type DubSegment = {
   startSec: number;
   endSec: number;
   text: string;
+  gender: "male" | "female";
+  tone?: string;
+};
+
+type SpeakerProfile = {
+  primaryGender: "male" | "female";
+  multiSpeaker: boolean;
+  tone: string;
+  pace: "calm" | "normal" | "energetic";
 };
 
 type YTPlayerInstance = {
@@ -54,6 +63,7 @@ type YTPlayerInstance = {
   unMute: () => void;
   getCurrentTime: () => number;
   getPlayerState: () => number;
+  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   destroy: () => void;
@@ -89,6 +99,51 @@ const PLAYER_LANGS = [
   { code: "tr", label: "Türkçe" },
 ];
 
+/** Convertit "02:15" ou "1:02:15" en secondes */
+function parseTimestampToSeconds(ts: string): number {
+  const parts = ts.split(":").map((n) => Number(n));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return 0;
+}
+
+/** Affiche le texte Gemini en transformant chaque horodatage [MM:SS] en bouton cliquable ▶ MM:SS */
+function FormattedGeminiAnswer({
+  text,
+  onSeek,
+}: {
+  text: string;
+  onSeek: (sec: number) => void;
+}) {
+  const regex = /(\[?\b\d{1,2}:\d{2}(?::\d{2})?\b\]?)/g;
+  const parts = text.split(regex);
+
+  return (
+    <div className="whitespace-pre-line leading-relaxed">
+      {parts.map((part, idx) => {
+        const clean = part.replace(/^\[|\]$/g, "");
+        if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(clean)) {
+          const sec = parseTimestampToSeconds(clean);
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => onSeek(sec)}
+              className="mx-0.5 inline-flex items-center gap-0.5 rounded-md bg-[#2563EB]/12 px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#2563EB] transition-colors hover:bg-[#2563EB] hover:text-white dark:bg-[#38BDF8]/15 dark:text-[#38BDF8] dark:hover:bg-[#38BDF8] dark:hover:text-slate-950"
+              title={`Aller à ${clean}`}
+            >
+              <Play className="h-2.5 w-2.5 fill-current" />
+              {clean}
+            </button>
+          );
+        }
+        return <span key={idx}>{part}</span>;
+      })}
+    </div>
+  );
+}
+
 export function VideoWorkspaceModal({
   video,
   targetLang,
@@ -115,27 +170,34 @@ export function VideoWorkspaceModal({
   const [loadingStudy, setLoadingStudy] = useState(true);
   const [speaking, setSpeaking] = useState(false);
 
-  // === MOTEUR DE DOUBLAGE IA SYNCHRONISÉ (MUTE 100 % AUDIO ORIGINAL + GEMINI TTS) ===
+  // === STUDIO DE DOUBLAGE IA SYNCHRONISÉ (MUTE 100 % + VOIX HD HOMME/FEMME + PROGRESSION) ===
   const playerHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const [dubActive, setDubActive] = useState(false);
   const [dubLoading, setDubLoading] = useState(false);
+  const [dubProgress, setDubProgress] = useState(0);
+  const [dubStatusText, setDubStatusText] = useState("");
   const [dubError, setDubError] = useState<string | null>(null);
+  const [speakerProfile, setSpeakerProfile] = useState<SpeakerProfile | null>(null);
   const [dubSegments, setDubSegments] = useState<DubSegment[]>([]);
   const [currentCaption, setCurrentCaption] = useState<string>("");
   const currentSegIdxRef = useRef<number>(-1);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Map<string, string>>(new Map());
+  const inflightAudioRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const dubActiveRef = useRef(false);
 
-  // Assistant « Demander à Gemini » + Dictée vocale gratuite (Web Speech API)
+  // === ASSISTANT GEMINI + ENREGISTREUR VOCAL PRO (MediaRecorder → Gemini Audio API) ===
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcribingVoice, setTranscribingVoice] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
   const [qaList, setQaList] = useState<ChatEntry[]>([]);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     dubActiveRef.current = dubActive;
@@ -154,19 +216,15 @@ export function VideoWorkspaceModal({
   }, [qaList, asking]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const w = window as unknown as {
-        SpeechRecognition?: unknown;
-        webkitSpeechRecognition?: unknown;
-      };
-      setVoiceSupported(Boolean(w.SpeechRecognition || w.webkitSpeechRecognition));
-    }
     return () => {
-      recognitionRef.current?.stop();
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      }
     };
   }, []);
 
-  // === Montage du YouTube IFrame API Player (permet mute 100 % + getCurrentTime précis) ===
+  // === Montage du YouTube IFrame API Player ===
   useEffect(() => {
     let destroyed = false;
     const w = window as unknown as {
@@ -240,9 +298,27 @@ export function VideoWorkspaceModal({
     };
   }, [video.videoId, activeLang]);
 
-  // Nettoyage complet du doublage à la fermeture ou au changement de langue/vidéo
+  function seekToSecond(sec: number) {
+    try {
+      ytPlayerRef.current?.seekTo(sec, true);
+      ytPlayerRef.current?.playVideo();
+      if (dubActiveRef.current) {
+        currentSegIdxRef.current = -1;
+        if (audioElRef.current) {
+          audioElRef.current.pause();
+          audioElRef.current = null;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   function stopDubbing(unmuteOriginal = true) {
     setDubActive(false);
+    setDubLoading(false);
+    setDubProgress(0);
+    setDubStatusText("");
     setCurrentCaption("");
     currentSegIdxRef.current = -1;
     if (audioElRef.current) {
@@ -263,38 +339,60 @@ export function VideoWorkspaceModal({
 
   useEffect(() => {
     const cacheMap = audioCacheRef.current;
+    const inflightMap = inflightAudioRef.current;
     return () => {
       stopDubbing(false);
       cacheMap.forEach((url) => URL.revokeObjectURL(url));
       cacheMap.clear();
+      inflightMap.clear();
     };
   }, [video.videoId, activeLang]);
 
-  // Précharge l'audio Gemini TTS pour un segment donné
-  async function getSegmentAudioUrl(segIndex: number, segments: DubSegment[]): Promise<string | null> {
+  // Génère / met en cache la voix studio HD Gemini TTS (homme/femme + ton + rythme)
+  function getSegmentAudioUrl(
+    segIndex: number,
+    segments: DubSegment[],
+    profile: SpeakerProfile | null
+  ): Promise<string | null> {
     const seg = segments[segIndex];
-    if (!seg) return null;
+    if (!seg) return Promise.resolve(null);
     const key = `${video.videoId}:${activeLang}:${segIndex}`;
-    const existing = audioCacheRef.current.get(key);
-    if (existing) return existing;
+    const cached = audioCacheRef.current.get(key);
+    if (cached) return Promise.resolve(cached);
 
-    try {
-      const res = await fetch("/api/dubbing/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: seg.text }),
-      });
-      if (!res.ok) return null;
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      audioCacheRef.current.set(key, url);
-      return url;
-    } catch {
-      return null;
-    }
+    const existingPromise = inflightAudioRef.current.get(key);
+    if (existingPromise) return existingPromise;
+
+    const p = (async () => {
+      try {
+        const res = await fetch("/api/dubbing/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: seg.text,
+            gender: seg.gender || profile?.primaryGender || "male",
+            tone: seg.tone || profile?.tone || "warm and natural",
+            pace: profile?.pace || "normal",
+            targetLang: activeLang,
+          }),
+        });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        audioCacheRef.current.set(key, url);
+        return url;
+      } catch {
+        return null;
+      } finally {
+        inflightAudioRef.current.delete(key);
+      }
+    })();
+
+    inflightAudioRef.current.set(key, p);
+    return p;
   }
 
-  // Boucle de synchronisation temps réel (Mute 100 % + lecture au timing exact de la vidéo)
+  // Boucle de synchronisation continue sans coupure (précharge toujours 3 segments d'avance)
   useEffect(() => {
     if (!dubActive || dubSegments.length === 0) return;
 
@@ -317,14 +415,12 @@ export function VideoWorkspaceModal({
         return;
       }
 
-      // Toujours garder l'audio d'origine coupé à 100 % tant que le doublage est actif
       try {
         player.mute();
       } catch {
         // ignore
       }
 
-      // Si l'utilisateur met la vidéo en pause (state === 2), on met aussi le doublage en pause
       if (state === 2) {
         if (audioElRef.current && !audioElRef.current.paused) {
           audioElRef.current.pause();
@@ -336,11 +432,10 @@ export function VideoWorkspaceModal({
       }
       if (state !== 1) return;
 
-      // Trouve le segment correspondant au timestamp actuel de la vidéo
       const idx = dubSegments.findIndex(
         (s, i) =>
           curTime >= s.startSec &&
-          (curTime < s.endSec || (i === dubSegments.length - 1 && curTime < s.endSec + 10))
+          (curTime < s.endSec || (i === dubSegments.length - 1 && curTime < s.endSec + 12))
       );
 
       if (idx === -1 || idx === currentSegIdxRef.current) return;
@@ -348,38 +443,33 @@ export function VideoWorkspaceModal({
       const seg = dubSegments[idx];
       setCurrentCaption(seg.text);
 
-      // Précharge le segment suivant en parallèle pour une transition fluide
-      if (idx + 1 < dubSegments.length) {
-        void getSegmentAudioUrl(idx + 1, dubSegments);
+      // Précharge agressivement les 3 prochains segments en arrière-plan pour ZERO coupure
+      for (let ahead = 1; ahead <= 3; ahead++) {
+        if (idx + ahead < dubSegments.length) {
+          void getSegmentAudioUrl(idx + ahead, dubSegments, speakerProfile);
+        }
       }
 
-      // Arrête l'audio précédent et lance la voix IA Gemini TTS du segment courant
       if (audioElRef.current) {
         audioElRef.current.pause();
         audioElRef.current = null;
       }
 
-      const audioUrl = await getSegmentAudioUrl(idx, dubSegments);
+      const audioUrl = await getSegmentAudioUrl(idx, dubSegments, speakerProfile);
       if (!dubActiveRef.current || currentSegIdxRef.current !== idx) return;
 
       if (audioUrl) {
         const audio = new Audio(audioUrl);
         audioElRef.current = audio;
         audio.play().catch(() => {});
-      } else if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        // Fallback navigateur instantané si TTS indisponible
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(seg.text);
-        u.lang = SPEECH_LOCALE[activeLang] ?? "fr-FR";
-        u.rate = 1.05;
-        window.speechSynthesis.speak(u);
       }
-    }, 300);
+    }, 250);
 
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dubActive, dubSegments, activeLang, video.videoId]);
+  }, [dubActive, dubSegments, speakerProfile, activeLang, video.videoId]);
 
+  /** Lance le Studio de préparation du doublage : pause la vidéo + barre de progression + préchargement HD */
   async function toggleSynchronizedDubbing() {
     if (dubActive) {
       stopDubbing(true);
@@ -388,6 +478,16 @@ export function VideoWorkspaceModal({
 
     setDubLoading(true);
     setDubError(null);
+    setDubProgress(15);
+    setDubStatusText("Analyse de la vidéo (sexe de la voix, ton et rythme)…");
+
+    // Met la vidéo sur PAUSE pendant la préparation studio du doublage
+    try {
+      ytPlayerRef.current?.pauseVideo();
+    } catch {
+      // ignore
+    }
+
     try {
       const res = await fetch("/api/dubbing/script", {
         method: "POST",
@@ -398,17 +498,48 @@ export function VideoWorkspaceModal({
           targetLang: activeLang,
         }),
       });
-      const json = (await res.json()) as { segments?: DubSegment[]; error?: string };
+      const json = (await res.json()) as {
+        segments?: DubSegment[];
+        speakerProfile?: SpeakerProfile;
+        error?: string;
+      };
       if (!res.ok || !json.segments || json.segments.length === 0) {
         throw new Error("Impossible de préparer le doublage sur cette vidéo.");
       }
 
+      const profile = json.speakerProfile ?? {
+        primaryGender: "male",
+        multiSpeaker: false,
+        tone: "warm and natural",
+        pace: "normal",
+      };
+      setSpeakerProfile(profile);
       setDubSegments(json.segments);
       currentSegIdxRef.current = -1;
-      // Précharge immédiatement le premier segment pendant que le son original est coupé à 100 %
-      void getSegmentAudioUrl(0, json.segments);
+
+      const genderLabel = profile.primaryGender === "female" ? "Voix Femme" : "Voix Homme";
+      setDubProgress(50);
+      setDubStatusText(`${genderLabel} détectée · Génération des pistes audio HD (${activeLang.toUpperCase()})…`);
+
+      // Précharge les 3 premiers blocs audio HD en parallèle AVANT de relancer la vidéo (0 coupure !)
+      const preloadCount = Math.min(3, json.segments.length);
+      let readyCount = 0;
+      await Promise.all(
+        Array.from({ length: preloadCount }, (_, idx) =>
+          getSegmentAudioUrl(idx, json.segments!, profile).then((url) => {
+            readyCount += 1;
+            setDubProgress(50 + Math.round((readyCount / preloadCount) * 45));
+            return url;
+          })
+        )
+      );
+
+      setDubProgress(100);
+      setDubStatusText("Doublage prêt ! Lancement synchronisé…");
+
       try {
         ytPlayerRef.current?.mute();
+        ytPlayerRef.current?.seekTo(0, true);
         ytPlayerRef.current?.playVideo();
       } catch {
         // ignore
@@ -418,12 +549,17 @@ export function VideoWorkspaceModal({
       setDubError(
         e instanceof Error ? e.message : "Erreur temporaire du doublage IA."
       );
+      try {
+        ytPlayerRef.current?.unMute();
+      } catch {
+        // ignore
+      }
     } finally {
       setDubLoading(false);
     }
   }
 
-  // Chargement Fiche IA & Résumé vocal
+  // Chargement Fiche IA
   useEffect(() => {
     let cancelled = false;
     setLoadingStudy(true);
@@ -480,6 +616,7 @@ export function VideoWorkspaceModal({
   function handleSwitchLang(next: string) {
     stopDubbing(true);
     setDubSegments([]);
+    setSpeakerProfile(null);
     setActiveLang(next);
     onLanguageChange?.(next);
   }
@@ -502,59 +639,71 @@ export function VideoWorkspaceModal({
     setSpeaking(true);
   }
 
-  function toggleVoiceDictation() {
-    if (typeof window === "undefined") return;
-    if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
+  /** Enregistreur vocal PRO (MediaRecorder → Gemini Audio API) — ne s'arrête JAMAIS tout seul */
+  async function toggleProVoiceRecorder() {
+    if (recording) {
+      if (recordTimerRef.current) {
+        clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      mediaRecorderRef.current?.stop();
+      setRecording(false);
       return;
     }
-    const w = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        continuous: boolean;
-        onresult: ((e: { results: ArrayLike<{ 0?: { transcript?: string } }> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        continuous: boolean;
-        onresult: ((e: { results: ArrayLike<{ 0?: { transcript?: string } }> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-    };
-    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!SpeechRec) return;
 
-    const rec = new SpeechRec();
-    rec.lang = SPEECH_LOCALE[activeLang] ?? "fr-FR";
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.onresult = (event) => {
-      let transcript = "";
-      for (let i = 0; i < event.results.length; i++) {
-        transcript += event.results[i]?.[0]?.transcript ?? "";
-      }
-      if (transcript.trim()) {
-        setQuestion(transcript.trim());
-      }
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    recognitionRef.current = rec;
-    setListening(true);
     try {
-      rec.start();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "audio/mp4";
+
+      const recorder = new MediaRecorder(stream, { mimeType });
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (blob.size < 400) return;
+
+        setTranscribingVoice(true);
+        try {
+          const fd = new FormData();
+          fd.append("audio", blob, "voice.webm");
+          fd.append("lang", activeLang);
+          const res = await fetch("/api/voice-transcribe", {
+            method: "POST",
+            body: fd,
+          });
+          if (res.ok) {
+            const json = (await res.json()) as { text?: string };
+            if (json.text) {
+              setQuestion((prev) => (prev ? `${prev} ${json.text}` : json.text!));
+            }
+          }
+        } catch {
+          // ignore
+        } finally {
+          setTranscribingVoice(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordSeconds(0);
+      setRecording(true);
+      recordTimerRef.current = setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
     } catch {
-      setListening(false);
+      setRecording(false);
     }
   }
 
@@ -619,7 +768,7 @@ export function VideoWorkspaceModal({
         className="relative flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0B1120]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Barre haute : Titre + Sélecteur de langue de doublage + Actions */}
+        {/* Barre haute */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-3.5 dark:border-slate-800">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -631,7 +780,10 @@ export function VideoWorkspaceModal({
               </span>
               {dubActive && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                  <VolumeX className="h-3 w-3" /> Doublage {activeLang.toUpperCase()} · Original coupé 100 %
+                  <VolumeX className="h-3 w-3" /> Doublage {activeLang.toUpperCase()}
+                  {speakerProfile
+                    ? ` · ${speakerProfile.primaryGender === "female" ? "Voix Femme" : "Voix Homme"}`
+                    : ""}
                 </span>
               )}
               <span className="truncate text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -699,10 +851,34 @@ export function VideoWorkspaceModal({
 
         {/* Corps split-view */}
         <div className="grid flex-1 overflow-y-auto lg:grid-cols-12">
-          {/* Lecteur vidéo YT.Player + Bandeau sous-titre doublé en direct */}
+          {/* Lecteur YT.Player + Écran Studio de préparation du doublage */}
           <div className="flex flex-col border-b border-slate-200/80 p-4 sm:p-5 lg:col-span-7 lg:border-b-0 lg:border-r dark:border-slate-800">
             <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-lg">
               <div ref={playerHostRef} className="h-full w-full" />
+
+              {/* Overlay Studio de préparation du doublage (vidéo en pause + barre de progression live) */}
+              {dubLoading && (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-950/85 p-6 text-center backdrop-blur-md">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#2563EB] to-[#0EA5E9] text-white shadow-lg">
+                    <Headphones className="h-6 w-6 animate-pulse" />
+                  </div>
+                  <p className="mt-3 font-display text-sm font-extrabold text-white">
+                    Préparation du Doublage IA ({activeLang.toUpperCase()})
+                  </p>
+                  <p className="mt-1 max-w-sm text-xs text-slate-300">
+                    {dubStatusText || "Analyse de la voix et génération des pistes audio HD…"}
+                  </p>
+                  <div className="mt-4 h-2 w-64 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] transition-all duration-500"
+                      style={{ width: `${dubProgress}%` }}
+                    />
+                  </div>
+                  <p className="mt-1.5 font-mono text-[11px] font-bold text-[#38BDF8]">
+                    {dubProgress} %
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Sous-titre doublé synchronisé en direct */}
@@ -710,7 +886,7 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  Doublage IA Gemini TTS ({activeLang.toUpperCase()}) · Audio d&apos;origine coupé à 100 %
+                  Doublage IA ({activeLang.toUpperCase()}) · Audio d&apos;origine coupé 100 %
                 </p>
                 <p className="mt-1 text-xs font-medium leading-relaxed text-slate-800 dark:text-slate-100">
                   {currentCaption || "Synchronisation vocale en cours sur la lecture vidéo…"}
@@ -751,7 +927,7 @@ export function VideoWorkspaceModal({
             </div>
           </div>
 
-          {/* Panneau IA : Onglets « Fiche IA & Audio » (par défaut) + « Demander à Gemini » */}
+          {/* Panneau IA : Onglets « Fiche IA & Audio » (défaut) + « Demander à Gemini » */}
           <div className="flex flex-col p-4 sm:p-5 lg:col-span-5">
             {enableAiChat && (
               <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200/80 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900">
@@ -782,7 +958,7 @@ export function VideoWorkspaceModal({
               </div>
             )}
 
-            {/* === ONGLET 1 : DEMANDER À GEMINI === */}
+            {/* === ONGLET GEMINI (Horodatages cliquables [MM:SS] + Micro Pro Gemini) === */}
             {enableAiChat && activeTab === "gemini" ? (
               <div className="flex flex-1 flex-col">
                 <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#2563EB]/20 bg-gradient-to-r from-[#2563EB]/10 via-[#0EA5E9]/8 to-transparent px-3.5 py-2.5">
@@ -793,7 +969,7 @@ export function VideoWorkspaceModal({
                         {t.geminiTitle}
                       </p>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {t.geminiSub} ({activeLang.toUpperCase()})
+                        {t.geminiSub} ({activeLang.toUpperCase()}) · Horodatages cliquables
                       </p>
                     </div>
                   </div>
@@ -836,12 +1012,12 @@ export function VideoWorkspaceModal({
                               {item.q}
                             </p>
                           </div>
-                          <div className="rounded-2xl rounded-bl-sm border border-slate-200/80 bg-slate-50 p-3 leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-200">
-                            <p className="whitespace-pre-line">{item.a}</p>
+                          <div className="rounded-2xl rounded-bl-sm border border-slate-200/80 bg-slate-50 p-3 text-slate-700 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-200">
+                            <FormattedGeminiAnswer text={item.a} onSeek={seekToSecond} />
                             {item.provider === "gemini" && (
                               <p className="mt-1.5 flex items-center gap-1 font-mono text-[9px] font-semibold text-[#0EA5E9]">
                                 <Sparkles className="h-2.5 w-2.5" />
-                                Gemini {item.watchedVideo ? "· Live" : "· IA"}
+                                Gemini {item.watchedVideo ? "· Horodatages synchronisés" : "· IA"}
                               </p>
                             )}
                           </div>
@@ -858,6 +1034,7 @@ export function VideoWorkspaceModal({
                   )}
                 </div>
 
+                {/* Barre de chat avec Micro Pro Gemini (MediaRecorder → /api/voice-transcribe) */}
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -869,25 +1046,40 @@ export function VideoWorkspaceModal({
                     type="text"
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
-                    placeholder={t.geminiPlaceholder}
+                    placeholder={
+                      recording
+                        ? `Enregistrement vocal en cours (0:${String(recordSeconds).padStart(2, "0")})… clique sur Stop`
+                        : transcribingVoice
+                          ? "Transcription IA Gemini en cours…"
+                          : t.geminiPlaceholder
+                    }
                     className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                   />
-                  {voiceSupported && (
-                    <button
-                      type="button"
-                      onClick={toggleVoiceDictation}
-                      disabled={asking}
-                      title={listening ? "Arrêter la dictée vocale" : "Parler à Gemini (vocal gratuit)"}
-                      aria-label={listening ? "Arrêter la dictée vocale" : "Dictée vocale"}
-                      className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-all ${
-                        listening
-                          ? "animate-pulse border-red-500 bg-red-500 text-white shadow-md"
-                          : "border-slate-200 bg-white text-slate-600 hover:border-[#2563EB]/50 hover:text-[#2563EB] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-                      }`}
-                    >
-                      {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={toggleProVoiceRecorder}
+                    disabled={asking || transcribingVoice}
+                    title={recording ? "Arrêter et transcrire" : "Dicter ta question (Gemini Audio Pro)"}
+                    aria-label={recording ? "Arrêter l'enregistrement" : "Enregistrer un message vocal"}
+                    className={`inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition-all ${
+                      recording
+                        ? "animate-pulse border-red-500 bg-red-500 text-white shadow-md"
+                        : "border-slate-200 bg-white text-slate-600 hover:border-[#2563EB]/50 hover:text-[#2563EB] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                    }`}
+                  >
+                    {transcribingVoice ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
+                    ) : recording ? (
+                      <>
+                        <Square className="h-3 w-3 fill-current" />
+                        <span className="font-mono text-[10px]">
+                          0:{String(recordSeconds).padStart(2, "0")}
+                        </span>
+                      </>
+                    ) : (
+                      <Mic className="h-4 w-4" />
+                    )}
+                  </button>
                   <button
                     type="submit"
                     disabled={asking || !question.trim()}
@@ -899,7 +1091,7 @@ export function VideoWorkspaceModal({
                 </form>
               </div>
             ) : (
-              /* === ONGLET 2 (PAR DÉFAUT) : DOUBLAGE IA SYNCHRONISÉ + FICHE IA === */
+              /* === ONGLET PAR DÉFAUT : DOUBLAGE IA PRO + FICHE IA === */
               <div className="flex flex-col space-y-4">
                 <div className="rounded-2xl border border-[#2563EB]/25 bg-gradient-to-br from-[#2563EB]/10 via-[#0EA5E9]/5 to-transparent p-4">
                   <div className="flex items-center justify-between gap-2">
@@ -907,15 +1099,14 @@ export function VideoWorkspaceModal({
                       <Headphones className="h-4 w-4" />
                       {t.audioTitle} ({activeLang.toUpperCase()})
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                      <Crown className="h-2.5 w-2.5" /> Gemini TTS Live
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                      <Crown className="h-2.5 w-2.5" /> PRO
                     </span>
                   </div>
                   <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
-                    Coupe 100 % de l&apos;audio d&apos;origine et double la vidéo en temps réel en {activeLang.toUpperCase()} au rythme exact de la vidéo.
+                    Détecte automatiquement la voix (homme/femme), le ton et le rythme, coupe 100 % de l&apos;audio d&apos;origine et double en {activeLang.toUpperCase()}.
                   </p>
 
-                  {/* BOUTON PRINCIPAL : DOUBLAGE IA SYNCHRONISÉ (MUTE 100 %) */}
                   <button
                     type="button"
                     onClick={toggleSynchronizedDubbing}
@@ -929,17 +1120,17 @@ export function VideoWorkspaceModal({
                     {dubLoading ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Préparation du doublage IA ({activeLang.toUpperCase()})…
+                        Préparation studio ({dubProgress} %)…
                       </>
                     ) : dubActive ? (
                       <>
                         <VolumeX className="h-4 w-4" />
-                        Désactiver le doublage (Rétablir son original)
+                        Désactiver le doublage (Son original)
                       </>
                     ) : (
                       <>
                         <Headphones className="h-4 w-4" />
-                        Activer le Doublage IA en {activeLang.toUpperCase()} (Original coupé 100 %)
+                        Activer le Doublage IA en {activeLang.toUpperCase()}
                       </>
                     )}
                   </button>
@@ -948,7 +1139,6 @@ export function VideoWorkspaceModal({
                     <p className="mt-2 text-[11px] font-medium text-red-500">{dubError}</p>
                   )}
 
-                  {/* Option secondaire : Résumé vocal rapide */}
                   <button
                     type="button"
                     onClick={toggleAudioSummary}
@@ -985,7 +1175,7 @@ export function VideoWorkspaceModal({
                           </h3>
                           {study.watchedVideo && (
                             <span className="font-mono text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
-                              ✓ Gemini Vidéo Live
+                              ✓ Analyse vidéo live
                             </span>
                           )}
                         </div>
