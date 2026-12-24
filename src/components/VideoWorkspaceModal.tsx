@@ -20,6 +20,8 @@ import {
   Send,
   BookOpen,
   Eye,
+  Mic,
+  MicOff,
 } from "lucide-react";
 import type { ViraltorVideoResult } from "@/lib/viraltor/types";
 import { getDict } from "@/lib/viraltor/i18n";
@@ -95,11 +97,83 @@ export function VideoWorkspaceModal({
   const [loadingStudy, setLoadingStudy] = useState(true);
   const [speaking, setSpeaking] = useState(false);
 
-  // Assistant « Demander à Gemini » intégré au lecteur
+  // Assistant « Demander à Gemini » intégré au lecteur + Dictée vocale gratuite (Web Speech API)
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
   const [qaList, setQaList] = useState<ChatEntry[]>([]);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const w = window as unknown as {
+        SpeechRecognition?: unknown;
+        webkitSpeechRecognition?: unknown;
+      };
+      setVoiceSupported(Boolean(w.SpeechRecognition || w.webkitSpeechRecognition));
+    }
+    return () => {
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
+  function toggleVoiceDictation() {
+    if (typeof window === "undefined") return;
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        continuous: boolean;
+        onresult: ((e: { results: ArrayLike<{ 0?: { transcript?: string } }> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        continuous: boolean;
+        onresult: ((e: { results: ArrayLike<{ 0?: { transcript?: string } }> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    const rec = new SpeechRec();
+    rec.lang = SPEECH_LOCALE[activeLang] ?? "fr-FR";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (event) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i]?.[0]?.transcript ?? "";
+      }
+      if (transcript.trim()) {
+        setQuestion(transcript.trim());
+      }
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  }
 
   useEffect(() => {
     setActiveLang(targetLang);
@@ -500,6 +574,22 @@ export function VideoWorkspaceModal({
                     placeholder={t.geminiPlaceholder}
                     className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                   />
+                  {voiceSupported && (
+                    <button
+                      type="button"
+                      onClick={toggleVoiceDictation}
+                      disabled={asking}
+                      title={listening ? "Arrêter la dictée vocale" : "Parler à Gemini (vocal gratuit)"}
+                      aria-label={listening ? "Arrêter la dictée vocale" : "Dictée vocale"}
+                      className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-all ${
+                        listening
+                          ? "animate-pulse border-red-500 bg-red-500 text-white shadow-md"
+                          : "border-slate-200 bg-white text-slate-600 hover:border-[#2563EB]/50 hover:text-[#2563EB] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                      }`}
+                    >
+                      {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                    </button>
+                  )}
                   <button
                     type="submit"
                     disabled={asking || !question.trim()}

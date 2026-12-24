@@ -22,11 +22,9 @@ export const SUPPORTED_LANGS = [
   { code: "tr", label: "Türkçe" },
 ] as const;
 
-const ALL_LANG_CODES = SUPPORTED_LANGS.map((l) => l.code);
-
-// Cache mémoire 10 minutes pour accélérer les recherches répétées et préserver le quota YouTube
+// Cache mémoire 15 minutes pour accélérer les recherches répétées et préserver le quota YouTube
 const SEARCH_CACHE = new Map<string, { expiresAt: number; data: ViraltorSearchResponse }>();
-const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_TTL_MS = 15 * 60 * 1000;
 
 function getYouTubeKey(): string {
   const key = process.env.YOUTUBE_API_KEY;
@@ -68,58 +66,89 @@ type SearchQuerySpec = {
   lang: string;
   query: string;
   recentOnly?: boolean;
+  borderless?: boolean;
 };
 
 /**
- * 1) Traduction automatique de la requête utilisateur dans TOUTES les 12 langues
- *    prises en charge par Viraltor (fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr)
- *    en 1 seul appel Gemini ultra-rapide, pour scanner le monde entier en parallèle.
+ * 1) Traduction multilingue intelligente (Gemini 3.5 Flash Lite + fallback Groq) :
+ *    - Sélectionne dynamiquement les 6 langues les plus riches parmi les 12 langues
+ *      prises en charge pour CE sujet précis (toujours EN + langue utilisateur + 4 langues mondiales)
+ *    - Garde les requêtes courtes (3 à 5 mots-clés YouTube) pour éviter les recherches trop restrictives
+ *    - Ajoute une passe fraîcheur mondiale (< 12 mois) pour toujours trouver des vidéos récentes.
  */
-async function buildAllLanguageQueries(
+async function buildSmartWorldwideQueries(
   query: string,
   targetLang: string,
   worldwide: boolean
-): Promise<SearchQuerySpec[]> {
+): Promise<{ specs: SearchQuerySpec[]; shortFallbackEn: string }> {
+  const cleanWords = query
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2)
+    .slice(0, 4)
+    .join(" ");
+  const basicFallback = cleanWords || query;
+
   if (!worldwide) {
-    return [{ lang: targetLang, query }];
+    return {
+      specs: [{ lang: targetLang, query }],
+      shortFallbackEn: basicFallback,
+    };
   }
 
-  const parsed = await callAiJson<{ translations?: Record<string, string> }>(
-    `Tu es le traducteur de recherche YouTube MONDIALE de Viraltor.
-Pour la requête utilisateur donnée, génère la formulation YouTube la plus naturelle, idiomatique et efficace (3 à 7 mots, style recherche YouTube de tutoriel/solution) dans CHACUNE des 12 langues suivantes :
-fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr.
+  const parsed = await callAiJson<{
+    shortEn?: string;
+    topLangs?: { lang: string; query: string }[];
+  }>(
+    `Tu es le stratège de recherche YouTube MONDIALE de Viraltor.
+Pour la requête utilisateur donnée :
+1. Donne "shortEn" : 3 à 4 mots-clés anglais ultra-efficaces sur YouTube (ex: "profitable faceless youtube niche").
+2. Choisis les 6 langues les PLUS RICHES sur YouTube pour CE sujet parmi les 12 langues Viraltor (fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr) — en incluant TOUJOURS "en" et "${targetLang}" — et génère pour chacune une requête YouTube COURTE (3 à 5 mots-clés naturels).
 Réponds STRICTEMENT en JSON :
-{"translations":{"en":"...","fr":"...","es":"...","pt":"...","de":"...","it":"...","ar":"...","hi":"...","zh":"...","ja":"...","ko":"...","tr":"..."}}`,
+{"shortEn":"...","topLangs":[{"lang":"en","query":"..."},{"lang":"${targetLang}","query":"..."},...]}`,
     `Requête utilisateur : "${query}"`,
-    { translations: {} }
+    {
+      shortEn: basicFallback,
+      topLangs: [
+        { lang: "en", query: basicFallback },
+        { lang: targetLang, query },
+        { lang: "es", query: basicFallback },
+      ],
+    }
   );
 
-  const translations = parsed.translations ?? {};
+  const shortFallbackEn = parsed.shortEn?.trim() || basicFallback;
   const specs: SearchQuerySpec[] = [];
-  const seenQueryKeys = new Set<string>();
+  const seen = new Set<string>();
 
-  for (const code of ALL_LANG_CODES) {
-    const translated = typeof translations[code] === "string" ? translations[code].trim() : "";
-    if (translated.length >= 2) {
-      const key = `${code}:${translated.toLowerCase()}`;
-      if (!seenQueryKeys.has(key)) {
-        seenQueryKeys.add(key);
-        specs.push({ lang: code, query: translated });
-      }
+  for (const item of parsed.topLangs ?? []) {
+    if (!item?.lang || !item?.query) continue;
+    const lang = item.lang.toLowerCase().slice(0, 2);
+    const q = item.query.trim();
+    const key = `${lang}:${q.toLowerCase()}`;
+    if (q.length >= 2 && !seen.has(key)) {
+      seen.add(key);
+      specs.push({ lang, query: q });
     }
   }
 
-  // Si l'IA n'a pas renvoyé la langue utilisateur ou en cas de fallback, inclure la requête d'origine
+  if (!specs.some((s) => s.lang === "en")) {
+    specs.unshift({ lang: "en", query: shortFallbackEn });
+  }
   if (!specs.some((s) => s.lang === targetLang)) {
     specs.push({ lang: targetLang, query });
   }
 
-  // Ajouter une passe fraîcheur mondiale en anglais (publiées dans les 12 derniers mois)
-  // pour garantir des pépites très récentes & précurseurs mondiaux !
-  const enQuery = specs.find((s) => s.lang === "en")?.query || query;
-  specs.push({ lang: "en", query: enQuery, recentOnly: true });
+  const finalSpecs = specs.slice(0, 6);
+  // Passe fraîcheur mondiale (< 12 mois) sans restriction de langue
+  finalSpecs.push({
+    lang: "en",
+    query: shortFallbackEn,
+    recentOnly: true,
+    borderless: true,
+  });
 
-  return specs;
+  return { specs: finalSpecs, shortFallbackEn };
 }
 
 type RawYtVideo = {
@@ -137,59 +166,105 @@ type RawYtVideo = {
   commentCount: number;
 };
 
-/** 2) Recherche YouTube EN PARALLÈLE sur toutes les langues prises en charge */
-async function searchYouTubeAllLanguages(
+async function runBatchedSearch(
   queries: SearchQuerySpec[],
-  maxPerQuery = 5
-): Promise<RawYtVideo[]> {
+  maxPerQuery: number,
+  relaxed = false
+): Promise<{ seen: Map<string, string>; quotaExceeded: boolean }> {
   const apiKey = getYouTubeKey();
   const oneYearAgoIso = new Date(Date.now() - 365 * 86400000).toISOString();
-
-  const searchBatches = await Promise.all(
-    queries.map(async (q) => {
-      const params = new URLSearchParams({
-        part: "snippet",
-        type: "video",
-        q: q.query,
-        maxResults: String(q.recentOnly ? 6 : maxPerQuery),
-        order: "relevance",
-        videoEmbeddable: "true",
-        key: apiKey,
-      });
-      if (q.lang && q.lang !== "global") {
-        params.set("relevanceLanguage", q.lang);
-      }
-      if (q.recentOnly) {
-        params.set("publishedAfter", oneYearAgoIso);
-      }
-
-      try {
-        const res = await fetch(`${YT_BASE}/search?${params.toString()}`, {
-          cache: "no-store",
-        });
-        if (!res.ok) return [];
-        const json = (await res.json()) as {
-          items?: { id?: { videoId?: string } }[];
-        };
-        return (json.items ?? [])
-          .map((it) => it.id?.videoId)
-          .filter((id): id is string => Boolean(id))
-          .map((videoId) => ({
-            videoId,
-            queryLang: q.lang,
-          }));
-      } catch {
-        return [];
-      }
-    })
-  );
-
-  // Déduplication globale entre toutes les langues (jusqu'à 50 vidéos = 1 seul appel videos.list)
   const seen = new Map<string, string>();
-  for (const batch of searchBatches) {
-    for (const item of batch) {
-      if (!seen.has(item.videoId)) seen.set(item.videoId, item.queryLang);
+  let quotaExceeded = false;
+
+  // Exécution par vagues de 4 pour éviter les rafales rejetées par YouTube API
+  const chunkSize = 4;
+  for (let i = 0; i < queries.length; i += chunkSize) {
+    const chunk = queries.slice(i, i + chunkSize);
+    const results = await Promise.all(
+      chunk.map(async (q) => {
+        const params = new URLSearchParams({
+          part: "snippet",
+          type: "video",
+          q: q.query,
+          maxResults: String(q.recentOnly ? 8 : maxPerQuery),
+          order: "relevance",
+          key: apiKey,
+        });
+        if (!relaxed) {
+          params.set("videoEmbeddable", "true");
+        }
+        if (!q.borderless && !relaxed && q.lang && q.lang !== "global") {
+          params.set("relevanceLanguage", q.lang);
+        }
+        if (q.recentOnly && !relaxed) {
+          params.set("publishedAfter", oneYearAgoIso);
+        }
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        try {
+          const res = await fetch(`${YT_BASE}/search?${params.toString()}`, {
+            signal: controller.signal,
+            cache: "no-store",
+          });
+          if (res.status === 403) {
+            const errTxt = await res.text().catch(() => "");
+            if (/quota/i.test(errTxt)) quotaExceeded = true;
+            return [];
+          }
+          if (!res.ok) return [];
+          const json = (await res.json()) as {
+            items?: { id?: { videoId?: string } }[];
+          };
+          return (json.items ?? [])
+            .map((it) => it.id?.videoId)
+            .filter((id): id is string => Boolean(id))
+            .map((videoId) => ({ videoId, queryLang: q.lang }));
+        } catch {
+          return [];
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+
+    for (const batch of results) {
+      for (const item of batch) {
+        if (!seen.has(item.videoId)) seen.set(item.videoId, item.queryLang);
+      }
     }
+  }
+
+  return { seen, quotaExceeded };
+}
+
+/** 2) Recherche YouTube mondiale avec filet de sécurité anti-0-résultat */
+async function searchYouTubeReliable(
+  queries: SearchQuerySpec[],
+  shortFallbackEn: string,
+  originalQuery: string,
+  maxPerQuery = 6
+): Promise<RawYtVideo[]> {
+  const apiKey = getYouTubeKey();
+
+  let { seen, quotaExceeded } = await runBatchedSearch(queries, maxPerQuery, false);
+
+  // Filet de sécurité : si la 1re passe renvoie 0 résultat (et pas un dépassement de quota),
+  // on relance une recherche élargie simplifiée pour garantir un résultat comme sur YouTube !
+  if (seen.size === 0 && !quotaExceeded) {
+    const fallbackSpecs: SearchQuerySpec[] = [
+      { lang: "en", query: shortFallbackEn, borderless: true },
+      { lang: "global", query: originalQuery, borderless: true },
+    ];
+    const retry = await runBatchedSearch(fallbackSpecs, 10, true);
+    seen = retry.seen;
+    quotaExceeded = retry.quotaExceeded;
+  }
+
+  if (seen.size === 0 && quotaExceeded) {
+    throw new Error(
+      "Le quota gratuit quotidien de l'API YouTube Data v3 est temporairement atteint. Réessaie dans quelques instants ou ajoute une seconde clé YouTube."
+    );
   }
 
   const videoIds = Array.from(seen.keys()).slice(0, 50);
@@ -247,7 +322,7 @@ async function searchYouTubeAllLanguages(
         `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
       duration: parseIsoDuration(v.contentDetails?.duration),
       channelId: v.snippet?.channelId ?? "",
-      channelTitle: v.snippet?.channelTitle ?? "Chaîne YouTube",
+      channelTitle: v.snippet?.channelTitle ?? "YouTube",
       viewCount: Number(v.statistics?.viewCount ?? 0),
       likeCount: Number(v.statistics?.likeCount ?? 0),
       commentCount: Number(v.statistics?.commentCount ?? 0),
@@ -288,7 +363,7 @@ async function fetchDislikes(
   videoId: string
 ): Promise<{ likes: number; dislikes: number } | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
+  const timer = setTimeout(() => controller.abort(), 2200);
   try {
     const res = await fetch(
       `https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(videoId)}`,
@@ -384,9 +459,8 @@ async function analyzeVideosWithAi(
 }
 
 /**
- * Moteur principal Viraltor — recherche mondiale EN PARALLÈLE dans toutes les 12 langues
- * prises en charge, puis comparaison et classement strict par Score Viraltor
- * (50 % vélocité · 25 % likes/dislikes · 25 % commentaires + sentiment IA).
+ * Moteur principal Viraltor — recherche mondiale blindée (multi-langues + filet anti-0-résultat + cache 15 min),
+ * classement strict par Score Viraltor (50 % vélocité · 25 % likes/dislikes · 25 % commentaires + sentiment IA).
  */
 export async function runViraltorSearch(options: {
   query: string;
@@ -403,8 +477,17 @@ export async function runViraltorSearch(options: {
     return cached.data;
   }
 
-  const searchedQueries = await buildAllLanguageQueries(query, targetLang, worldwide);
-  const rawVideos = await searchYouTubeAllLanguages(searchedQueries, worldwide ? 4 : 12);
+  const { specs: searchedQueries, shortFallbackEn } = await buildSmartWorldwideQueries(
+    query,
+    targetLang,
+    worldwide
+  );
+  const rawVideos = await searchYouTubeReliable(
+    searchedQueries,
+    shortFallbackEn,
+    query,
+    worldwide ? 6 : 12
+  );
 
   if (rawVideos.length === 0) {
     return {
@@ -531,11 +614,8 @@ export async function runViraltorSearch(options: {
       sentiment,
       sentimentReason:
         ai?.sentimentReason ??
-        (v.commentCount > 0
-          ? `${v.commentCount.toLocaleString("fr-FR")} commentaires`
-          : "—"),
-      aiSummary:
-        ai?.aiSummary ?? v.title,
+        (v.commentCount > 0 ? `${v.commentCount.toLocaleString("fr-FR")} commentaires` : "—"),
+      aiSummary: ai?.aiSummary ?? v.title,
       scores: {
         total,
         velocity: velocityScore,
