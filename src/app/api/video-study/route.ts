@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const GROQ_MODEL = "llama-3.3-70b-versatile";
+import { callViraltorAI } from "@/lib/viraltor/ai";
 
 const LANG_NAMES: Record<string, string> = {
   fr: "Français",
@@ -21,10 +19,11 @@ const LANG_NAMES: Record<string, string> = {
 /**
  * POST /api/video-study
  * Génère une fiche de cours structurée + un script audio de synthèse/doublage
- * dans la langue de l'utilisateur pour la vidéo ouverte dans Viraltor.
+ * dans la langue de l'utilisateur via Gemini (analyse directe de la vidéo YouTube) + fallback Groq.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
+    videoId?: string;
     title?: string;
     originalTitle?: string;
     channelTitle?: string;
@@ -37,7 +36,11 @@ export async function POST(request: NextRequest) {
 
   const targetLang = (body.targetLang || "fr").toLowerCase().slice(0, 2);
   const langName = LANG_NAMES[targetLang] ?? "Français";
-  const groqKey = process.env.GROQ_API_KEY;
+  const videoId = String(body.videoId ?? "").trim();
+  const youtubeUrl =
+    videoId && /^[a-zA-Z0-9_-]{6,20}$/.test(videoId)
+      ? `https://www.youtube.com/watch?v=${videoId}`
+      : undefined;
 
   const fallback = {
     keyTakeaways: [
@@ -51,64 +54,56 @@ export async function POST(request: NextRequest) {
       "Applique immédiatement la première étape sur ton propre projet.",
     ],
     voiceScript: `${body.title || "Cette solution"}. ${body.aiSummary || ""} ${body.sentimentReason || ""}`.trim(),
+    provider: "fallback",
+    watchedVideo: false,
   };
 
-  if (!groqKey) {
-    return NextResponse.json(fallback);
-  }
+  const system = `Tu es le tuteur IA Gemini de Viraltor. Analyse la vidéo YouTube fournie et génère une fiche d'apprentissage ultra-claire en ${langName} (même si la vidéo est dans une autre langue).
+Réponds STRICTEMENT en JSON valide :
+{
+  "keyTakeaways": ["3 à 4 points essentiels concrets tirés de la vidéo"],
+  "actionSteps": ["3 étapes pratiques et actionnables pour appliquer la méthode"],
+  "voiceScript": "Un résumé parlé fluide et naturel de 3 à 4 phrases en ${langName} prêt à être lu à voix haute (sans markdown ni puces)"
+}`;
+
+  const prompt = JSON.stringify({
+    query: body.query ?? "",
+    title: body.title ?? "",
+    originalTitle: body.originalTitle ?? "",
+    channelTitle: body.channelTitle ?? "",
+    summary: body.aiSummary ?? "",
+    communityFeedback: body.sentimentReason ?? "",
+    comments: (body.topComments ?? []).slice(0, 3),
+  });
+
+  const ai = await callViraltorAI({
+    system,
+    prompt,
+    youtubeUrl,
+    jsonMode: true,
+    temperature: 0.3,
+    maxTokens: 900,
+  });
+
+  if (!ai) return NextResponse.json(fallback);
 
   try {
-    const res = await fetch(GROQ_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        temperature: 0.3,
-        max_tokens: 900,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: `Tu es le tuteur IA de Viraltor. Génère une fiche d'apprentissage ultra-claire en ${langName} pour accompagner le visionnage d'un tutoriel YouTube. Réponds STRICTEMENT en JSON :
-{
-  "keyTakeaways": ["3 à 4 points essentiels concrets"],
-  "actionSteps": ["3 étapes pratiques pour appliquer la vidéo"],
-  "voiceScript": "Un résumé parlé fluide et naturel de 3-4 phrases en ${langName} prêt à être lu à voix haute (sans markdown ni puces)"
-}`,
-          },
-          {
-            role: "user",
-            content: JSON.stringify({
-              query: body.query ?? "",
-              title: body.title ?? "",
-              originalTitle: body.originalTitle ?? "",
-              channelTitle: body.channelTitle ?? "",
-              summary: body.aiSummary ?? "",
-              communityFeedback: body.sentimentReason ?? "",
-              comments: (body.topComments ?? []).slice(0, 3),
-            }),
-          },
-        ],
-      }),
-      cache: "no-store",
-    });
-
-    if (!res.ok) return NextResponse.json(fallback);
-    const json = (await res.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
-    const raw = json.choices?.[0]?.message?.content;
-    if (!raw) return NextResponse.json(fallback);
-    const parsed = JSON.parse(raw);
+    const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    const parsed = JSON.parse(cleaned);
     return NextResponse.json({
-      keyTakeaways: Array.isArray(parsed.keyTakeaways) ? parsed.keyTakeaways : fallback.keyTakeaways,
-      actionSteps: Array.isArray(parsed.actionSteps) ? parsed.actionSteps : fallback.actionSteps,
-      voiceScript: typeof parsed.voiceScript === "string" && parsed.voiceScript.trim()
-        ? parsed.voiceScript
-        : fallback.voiceScript,
+      keyTakeaways: Array.isArray(parsed.keyTakeaways)
+        ? parsed.keyTakeaways
+        : fallback.keyTakeaways,
+      actionSteps: Array.isArray(parsed.actionSteps)
+        ? parsed.actionSteps
+        : fallback.actionSteps,
+      voiceScript:
+        typeof parsed.voiceScript === "string" && parsed.voiceScript.trim()
+          ? parsed.voiceScript
+          : fallback.voiceScript,
+      provider: ai.provider,
+      model: ai.model,
+      watchedVideo: ai.watchedVideo,
     });
   } catch {
     return NextResponse.json(fallback);

@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const GROQ_MODEL = "llama-3.3-70b-versatile";
+import { callViraltorAI } from "@/lib/viraltor/ai";
 
 const LANG_NAMES: Record<string, string> = {
   fr: "Français",
@@ -20,17 +18,19 @@ const LANG_NAMES: Record<string, string> = {
 
 /**
  * POST /api/video-chat
- * Tuteur IA contextuel directement à côté du lecteur vidéo (Viraltor 2.0 SaaS) :
- * répond à n'importe quelle question sur la vidéo dans la langue choisie.
+ * Assistant « Demander à Gemini » intégré directement au lecteur vidéo Viraltor 2.0 :
+ * Gemini analyse nativement la vidéo YouTube (audio + contenu) et répond dans la langue choisie.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
     question?: string;
+    videoId?: string;
     title?: string;
     originalTitle?: string;
     aiSummary?: string;
     targetLang?: string;
     topComments?: string[];
+    history?: { role: "user" | "assistant"; content: string }[];
   };
 
   const question = String(body.question ?? "").trim();
@@ -40,48 +40,47 @@ export async function POST(request: NextRequest) {
 
   const targetLang = (body.targetLang || "fr").toLowerCase().slice(0, 2);
   const langName = LANG_NAMES[targetLang] ?? "Français";
-  const groqKey = process.env.GROQ_API_KEY;
-  if (!groqKey) {
-    return NextResponse.json({
-      answer: "Le tuteur IA n'est pas encore configuré sur cet environnement.",
-    });
-  }
+  const videoId = String(body.videoId ?? "").trim();
+  const youtubeUrl =
+    videoId && /^[a-zA-Z0-9_-]{6,20}$/.test(videoId)
+      ? `https://www.youtube.com/watch?v=${videoId}`
+      : undefined;
 
-  try {
-    const res = await fetch(GROQ_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        temperature: 0.35,
-        max_tokens: 500,
-        messages: [
-          {
-            role: "system",
-            content: `Tu es le tuteur IA intégré au lecteur vidéo Viraltor. Réponds de façon claire, pratique et concise (3-5 phrases max) en ${langName} à la question de l'utilisateur à propos de cette vidéo YouTube : "${body.title || body.originalTitle || ""}". Contexte : ${body.aiSummary || ""}. Retours communauté : ${(body.topComments ?? []).slice(0, 3).join(" | ")}`,
-          },
-          { role: "user", content: question.slice(0, 500) },
-        ],
-      }),
-      cache: "no-store",
-    });
+  const commentsSnippet = (body.topComments ?? []).slice(0, 4).join(" | ");
+  const system = `Tu es l'assistant IA Gemini intégré au lecteur vidéo Viraltor (façon « Demander » sur YouTube).
+Règles strictes :
+- Réponds TOUJOURS en ${langName}, même si la vidéo est dans une autre langue.
+- Appuie-toi en priorité sur le contenu réel de la vidéo YouTube fournie (et les commentaires si pertinents).
+- Sois précis, concret, structuré et actionnable (4 à 6 phrases ou quelques puces courtes, pas de blabla).
+- Si l'utilisateur demande des outils, étapes ou secrets mentionnés dans la vidéo, cite-les clairement.
+Contexte vidéo : "${body.title || body.originalTitle || ""}". Résumé : ${body.aiSummary || ""}. Retours communauté : ${commentsSnippet}`;
 
-    if (!res.ok) throw new Error("Groq error");
-    const json = (await res.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
-    return NextResponse.json({
-      answer:
-        json.choices?.[0]?.message?.content?.trim() ||
-        "Je n'ai pas pu formuler de réponse pour le moment.",
-    });
-  } catch {
+  const result = await callViraltorAI({
+    system,
+    prompt: question.slice(0, 600),
+    history: Array.isArray(body.history) ? body.history : undefined,
+    youtubeUrl,
+    temperature: 0.35,
+    maxTokens: 650,
+  });
+
+  if (!result) {
     return NextResponse.json(
-      { answer: "Erreur temporaire du tuteur IA. Réessaie dans un instant." },
+      {
+        answer:
+          "L'assistant Gemini est temporairement indisponible. Réessaie dans un instant.",
+        provider: "fallback",
+        model: "none",
+        watchedVideo: false,
+      },
       { status: 502 }
     );
   }
+
+  return NextResponse.json({
+    answer: result.text,
+    provider: result.provider,
+    model: result.model,
+    watchedVideo: result.watchedVideo,
+  });
 }

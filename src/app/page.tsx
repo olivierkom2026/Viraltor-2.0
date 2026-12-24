@@ -33,6 +33,8 @@ import {
   Palette,
   GraduationCap,
   TrendingUp,
+  Zap,
+  Clock,
 } from "lucide-react";
 import { ViraltorLogo } from "@/components/ViraltorLogo";
 import { VideoWorkspaceModal } from "@/components/VideoWorkspaceModal";
@@ -93,8 +95,13 @@ const DOMAINS = [
 ];
 
 type ChannelAgeFilter = "all" | "established" | "rising" | "new";
+type RecencyFilter = "all" | "2y" | "90d";
 type SortMode = "score" | "velocity" | "approval" | "comments";
 type ViewMode = "explore" | "library";
+
+function isWorldPrecursor(v: ViraltorVideoResult): boolean {
+  return v.isTranslated && v.daysSincePublished <= 90 && v.viewsPerDay >= 1500;
+}
 
 const HISTORY_KEY = "viraltor.history.v1";
 const SAVED_KEY = "viraltor.saved.v1";
@@ -130,8 +137,9 @@ export default function ViraltorWorkspacePage() {
   const [savedVideos, setSavedVideos] = useState<ViraltorVideoResult[]>([]);
   const [activeVideo, setActiveVideo] = useState<ViraltorVideoResult | null>(null);
 
-  // Critère 4 optionnel post-recherche : Date de création de la chaîne
+  // Critère 4 optionnel post-recherche : Date de création de la chaîne + Focus période
   const [channelAgeFilter, setChannelAgeFilter] = useState<ChannelAgeFilter>("all");
+  const [recencyFilter, setRecencyFilter] = useState<RecencyFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("score");
   const [showOriginalMap, setShowOriginalMap] = useState<Record<string, boolean>>({});
 
@@ -255,6 +263,7 @@ export default function ViraltorWorkspacePage() {
     setLoading(true);
     setError(null);
     setChannelAgeFilter("all");
+    setRecencyFilter("all");
     setSortMode("score");
 
     // Enregistre dans l'historique récent
@@ -298,6 +307,12 @@ export default function ViraltorWorkspacePage() {
       list = list.filter((v) => v.channelAgeYears !== null && v.channelAgeYears < 1.5);
     }
 
+    if (recencyFilter === "2y") {
+      list = list.filter((v) => v.daysSincePublished <= 730);
+    } else if (recencyFilter === "90d") {
+      list = list.filter((v) => v.daysSincePublished <= 90);
+    }
+
     if (sortMode === "velocity") {
       list.sort((a, b) => b.viewsPerDay - a.viewsPerDay);
     } else if (sortMode === "approval") {
@@ -308,7 +323,7 @@ export default function ViraltorWorkspacePage() {
       list.sort((a, b) => b.scores.total - a.scores.total);
     }
     return list;
-  }, [data, channelAgeFilter, sortMode]);
+  }, [data, channelAgeFilter, recencyFilter, sortMode]);
 
   const olikartorUrl =
     process.env.NEXT_PUBLIC_OLIKARTOR_URL || "https://olikartor-ai.vercel.app";
@@ -751,7 +766,63 @@ export default function ViraltorWorkspacePage() {
                         </button>
                       ))}
                     </div>
+
+                    {/* Focus Période (optionnel, zéro biais pays) */}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
+                        <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" />
+                        Période des solutions :
+                      </span>
+                      {(
+                        [
+                          { id: "all", label: "Toute période" },
+                          { id: "2y", label: "Focus 2 dernières années" },
+                          { id: "90d", label: "⚡ Tendances 90 jours" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setRecencyFilter(opt.id)}
+                          className={`rounded-full px-3 py-1 text-xs font-semibold transition-all ${
+                            recencyFilter === opt.id
+                              ? "bg-[#0EA5E9] text-white shadow-sm"
+                              : "border border-slate-200 bg-white text-slate-600 hover:border-[#0EA5E9]/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+
+                  {/* Verdict Mondial IA (#1 gagnant) */}
+                  {displayedResults.length > 0 && (
+                    <div className="rounded-2xl border border-[#2563EB]/25 bg-gradient-to-r from-[#2563EB]/10 via-[#0EA5E9]/8 to-transparent p-4 sm:p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#38BDF8]">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            Verdict Mondial IA · Solution #1 recommandée ({displayedResults[0].scores.total}/100)
+                          </span>
+                          <p className="mt-1 font-display text-sm font-extrabold text-slate-900 sm:text-base dark:text-white">
+                            {displayedResults[0].translatedTitle}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                            Domine par sa vélocité ({fmtNum(displayedResults[0].viewsPerDay)} vues/j), {displayedResults[0].likeRatioPct} % d&apos;approbation · Origine {displayedResults[0].originalLang}.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveVideo(displayedResults[0])}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2.5 text-xs font-bold text-white shadow-md transition-opacity hover:opacity-95"
+                        >
+                          <Play className="h-3.5 w-3.5 fill-current" />
+                          Regarder + Gemini
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {displayedResults.length === 0 ? (
                     <div className="glass-card p-8 text-center text-sm text-slate-500">
@@ -885,6 +956,12 @@ function ResultCard({
                   <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     {video.originalLang}
                   </span>
+                  {isWorldPrecursor(video) && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                      <Zap className="h-3 w-3" />
+                      Précurseur mondial
+                    </span>
+                  )}
                   {video.isTranslated && (
                     <button
                       type="button"
@@ -1002,7 +1079,7 @@ function ResultCard({
               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2 text-xs font-bold text-white shadow-md transition-opacity hover:opacity-95"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              Regarder dans Viraltor
+              Regarder + Gemini
             </button>
           </div>
         </div>
