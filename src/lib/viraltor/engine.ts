@@ -166,6 +166,66 @@ type RawYtVideo = {
   commentCount: number;
 };
 
+const ACCEPT_LANG_HEADER: Record<string, string> = {
+  fr: "fr-FR,fr;q=0.9",
+  en: "en-US,en;q=0.9",
+  es: "es-ES,es;q=0.9",
+  pt: "pt-BR,pt;q=0.9",
+  de: "de-DE,de;q=0.9",
+  it: "it-IT,it;q=0.9",
+  ar: "ar-SA,ar;q=0.9",
+  hi: "hi-IN,hi;q=0.9",
+  zh: "zh-CN,zh;q=0.9",
+  ja: "ja-JP,ja;q=0.9",
+  ko: "ko-KR,ko;q=0.9",
+  tr: "tr-TR,tr;q=0.9",
+};
+
+/**
+ * Découverte YouTube publique (0 unité de quota search.list) :
+ * Récupère les vrais IDs de vidéos YouTube dans chaque langue,
+ * puis enrichit les stats via l'API officielle videos.list (1 unité pour 50 vidéos).
+ */
+async function discoverYouTubeWebIds(
+  q: SearchQuerySpec,
+  limit: number
+): Promise<{ videoId: string; queryLang: string }[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const spParam = q.recentOnly ? "&sp=EgIIBQ%253D%253D" : ""; // EgIIBQ== = Cette année
+    const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+      q.query
+    )}${spParam}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": ACCEPT_LANG_HEADER[q.lang] ?? "en-US,en;q=0.9",
+      },
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const ids: string[] = [];
+    const seenLocal = new Set<string>();
+    const regex = /"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(html)) !== null && ids.length < limit) {
+      if (!seenLocal.has(m[1])) {
+        seenLocal.add(m[1]);
+        ids.push(m[1]);
+      }
+    }
+    return ids.map((videoId) => ({ videoId, queryLang: q.lang }));
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function runBatchedSearch(
   queries: SearchQuerySpec[],
   maxPerQuery: number,
@@ -176,7 +236,22 @@ async function runBatchedSearch(
   const seen = new Map<string, string>();
   let quotaExceeded = false;
 
-  // Exécution en 1 seule vague parallèle (avec timeout 5 s par requête) pour une vitesse maximale
+  // Étape 1 : Découverte YouTube publique en 1 vague parallèle (0 unité de quota search.list !)
+  const webBatches = await Promise.all(
+    queries.map((q) => discoverYouTubeWebIds(q, q.recentOnly ? 10 : maxPerQuery))
+  );
+  for (const batch of webBatches) {
+    for (const item of batch) {
+      if (!seen.has(item.videoId)) seen.set(item.videoId, item.queryLang);
+    }
+  }
+
+  // Si la découverte 0-quota a déjà trouvé des vidéos, on passe directement à l'API officielle videos.list !
+  if (seen.size >= 8) {
+    return { seen, quotaExceeded: false };
+  }
+
+  // Étape 2 (secours) : API officielle youtube/v3/search si la découverte web a renvoyé peu de résultats
   const results = await Promise.all(
     queries.map(async (q) => {
       const params = new URLSearchParams({
@@ -204,9 +279,9 @@ async function runBatchedSearch(
           signal: controller.signal,
           cache: "no-store",
         });
-        if (res.status === 403) {
+        if (res.status === 403 || res.status === 429) {
           const errTxt = await res.text().catch(() => "");
-          if (/quota/i.test(errTxt)) quotaExceeded = true;
+          if (/quota/i.test(errTxt) || res.status === 429) quotaExceeded = true;
           return [];
         }
         if (!res.ok) return [];
