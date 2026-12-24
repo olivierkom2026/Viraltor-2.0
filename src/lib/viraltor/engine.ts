@@ -82,7 +82,7 @@ async function buildSmartWorldwideQueries(
   worldwide: boolean
 ): Promise<{ specs: SearchQuerySpec[]; shortFallbackEn: string }> {
   const cleanWords = query
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/[.,!?;:()[\]"'«»/\\-]+/g, " ")
     .split(/\s+/)
     .filter((w) => w.length > 2)
     .slice(0, 4)
