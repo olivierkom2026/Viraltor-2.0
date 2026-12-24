@@ -11,7 +11,12 @@ export type ViraltorDict = {
   searchingBtn: string;
   worldwideToggle: string;
   langLabel: string;
+  originalLangOption: string;
   translatingLabel: string;
+  agoDays: (n: number) => string;
+  agoMonths: (n: number) => string;
+  agoYears: (n: string) => string;
+  suggestions: string[];
   loadingTitle: string;
   loadingSub: string;
   resultsCountLabel: string;
@@ -104,7 +109,18 @@ const FR: ViraltorDict = {
   searchingBtn: "Analyse mondiale IA…",
   worldwideToggle: "Recherche mondiale (12 langues en parallèle) + traduction auto",
   langLabel: "Langue :",
+  originalLangOption: "🌐 Original (YouTube)",
   translatingLabel: "Traduction IA…",
+  agoDays: (n) => `il y a ${n} j`,
+  agoMonths: (n) => `il y a ${n} mois`,
+  agoYears: (n) => `il y a ${n} ans`,
+  suggestions: [
+    "Apprendre le montage vidéo sur DaVinci Resolve",
+    "Créer une chaîne YouTube faceless rentable",
+    "Maîtriser Excel et tableaux croisés dynamiques",
+    "Débuter en Python et IA de zéro",
+    "Trouver des produits gagnants e-commerce",
+  ],
   loadingTitle: "Viraltor scanne YouTube dans les 12 langues du monde…",
   loadingSub:
     "Traduction 12 langues · Calcul vues/période · Ratio likes/dislikes · Analyse IA des commentaires",
@@ -230,7 +246,18 @@ const EN: ViraltorDict = {
   searchingBtn: "Global AI scan…",
   worldwideToggle: "Worldwide search (12 languages in parallel) + auto-translation",
   langLabel: "Language:",
+  originalLangOption: "🌐 Original (YouTube)",
   translatingLabel: "AI translating…",
+  agoDays: (n) => `${n}d ago`,
+  agoMonths: (n) => `${n}mo ago`,
+  agoYears: (n) => `${n}y ago`,
+  suggestions: [
+    "Learn video editing on DaVinci Resolve",
+    "Build a profitable faceless YouTube channel",
+    "Master Excel and pivot tables",
+    "Start Python and AI from scratch",
+    "Find winning e-commerce products",
+  ],
   loadingTitle: "Viraltor is scanning YouTube across 12 global languages…",
   loadingSub: "12-language translation · Views/period velocity · Like/dislike ratio · AI comment analysis",
   resultsCountLabel: "top global solutions for",
@@ -330,7 +357,18 @@ const ES: ViraltorDict = {
   searchingBtn: "Análisis global IA…",
   worldwideToggle: "Búsqueda mundial (12 idiomas en paralelo) + traducción automática",
   langLabel: "Idioma:",
+  originalLangOption: "🌐 Original (YouTube)",
   translatingLabel: "Traduciendo con IA…",
+  agoDays: (n) => `hace ${n} d`,
+  agoMonths: (n) => `hace ${n} meses`,
+  agoYears: (n) => `hace ${n} años`,
+  suggestions: [
+    "Aprender edición de video en DaVinci Resolve",
+    "Crear un canal de YouTube rentable sin mostrar tu cara",
+    "Dominar Excel y tablas dinámicas",
+    "Aprender Python e IA desde cero",
+    "Encontrar productos ganadores de e-commerce",
+  ],
   loadingTitle: "Viraltor está analizando YouTube en 12 idiomas del mundo…",
   loadingSub: "Traducción 12 idiomas · Velocidad vistas/período · Likes/dislikes · Sentimiento IA",
   resultsCountLabel: "mejores soluciones mundiales para",

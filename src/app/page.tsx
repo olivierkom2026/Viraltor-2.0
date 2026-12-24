@@ -113,11 +113,11 @@ function fmtNum(n: number): string {
   return n.toLocaleString("fr-FR");
 }
 
-function fmtAge(days: number): string {
-  if (days < 30) return `il y a ${days} j`;
-  if (days < 365) return `il y a ${Math.round(days / 30)} mois`;
+function fmtAge(days: number, t: ViraltorDict): string {
+  if (days < 30) return t.agoDays(days);
+  if (days < 365) return t.agoMonths(Math.round(days / 30));
   const yrs = (days / 365).toFixed(1).replace(".", ",");
-  return `il y a ${yrs} an${days >= 730 ? "s" : ""}`;
+  return t.agoYears(yrs);
 }
 
 export default function ViraltorWorkspacePage() {
@@ -125,8 +125,9 @@ export default function ViraltorWorkspacePage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [query, setQuery] = useState("");
-  const [targetLang, setTargetLang] = useState("fr");
-  const t = getDict(targetLang);
+  const [selectedLang, setSelectedLang] = useState<string>("original");
+  const [uiLang, setUiLang] = useState<string>("fr");
+  const t = getDict(uiLang);
   const [worldwide, setWorldwide] = useState(true);
   const [loading, setLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
@@ -147,7 +148,7 @@ export default function ViraltorWorkspacePage() {
 
   useEffect(() => {
     const detected = detectBrowserLang();
-    if (detected && detected !== "fr") setTargetLang(detected);
+    if (detected) setUiLang(detected);
     try {
       const h = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
       if (Array.isArray(h)) setHistory(h.slice(0, 12));
@@ -191,9 +192,15 @@ export default function ViraltorWorkspacePage() {
     setSidebarOpen(false);
   }
 
-  /** Changement de langue AUTONOME : retraduit instantanément tous les résultats affichés */
+  /** Changement de langue AUTONOME : dictionnaire 0 ms + mode Original YouTube ou traduction IA */
   async function handleLanguageChange(newLang: string) {
-    setTargetLang(newLang);
+    setSelectedLang(newLang);
+    if (newLang === "original") {
+      // Retour instantané aux titres originaux YouTube (0 ms, aucun appel API)
+      return;
+    }
+
+    setUiLang(newLang);
     if (!data || data.results.length === 0) return;
 
     setTranslating(true);
@@ -282,10 +289,11 @@ export default function ViraltorWorkspacePage() {
     });
 
     try {
+      const effectiveLang = selectedLang === "original" ? uiLang : selectedLang;
       const res = await fetch("/api/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, targetLang, worldwide }),
+        body: JSON.stringify({ query: q, targetLang: effectiveLang, worldwide }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -630,11 +638,12 @@ export default function ViraltorWorkspacePage() {
                       <Languages className="h-3.5 w-3.5 text-slate-400" />
                       <span className="text-slate-500 dark:text-slate-400">{t.langLabel}</span>
                       <select
-                        value={targetLang}
+                        value={selectedLang}
                         onChange={(e) => handleLanguageChange(e.target.value)}
                         disabled={translating}
                         className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                       >
+                        <option value="original">{t.originalLangOption}</option>
                         {LANG_OPTIONS.map((l) => (
                           <option key={l.code} value={l.code}>
                             {l.label}
@@ -807,7 +816,9 @@ export default function ViraltorWorkspacePage() {
                             {t.verdictBadge} ({displayedResults[0].scores.total}/100)
                           </span>
                           <p className="mt-1 font-display text-sm font-extrabold text-slate-900 sm:text-base dark:text-white">
-                            {displayedResults[0].translatedTitle}
+                            {selectedLang === "original"
+                              ? displayedResults[0].originalTitle
+                              : displayedResults[0].translatedTitle}
                           </p>
                           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                             {fmtNum(displayedResults[0].viewsPerDay)} {t.viewsPerDayUnit} · {displayedResults[0].likeRatioPct} % {t.positivePct} · {t.originLabel} {displayedResults[0].originalLang}
@@ -838,7 +849,11 @@ export default function ViraltorWorkspacePage() {
                           rank={idx + 1}
                           t={t}
                           isSaved={isVideoSaved(video.videoId)}
-                          showOriginal={Boolean(showOriginalMap[video.videoId])}
+                          showOriginal={
+                            selectedLang === "original"
+                              ? !showOriginalMap[video.videoId]
+                              : Boolean(showOriginalMap[video.videoId])
+                          }
                           onWatchHere={() => setActiveVideo(video)}
                           onToggleSave={() => toggleSaveVideo(video)}
                           onToggleOriginal={() =>
@@ -862,7 +877,7 @@ export default function ViraltorWorkspacePage() {
       {activeVideo && (
         <VideoWorkspaceModal
           video={activeVideo}
-          targetLang={targetLang}
+          targetLang={selectedLang === "original" ? uiLang : selectedLang}
           query={data?.query ?? query}
           isSaved={isVideoSaved(activeVideo.videoId)}
           enableAiChat={true}
@@ -1023,7 +1038,7 @@ function ResultCard({
                 {fmtNum(video.viewsPerDay)} {t.viewsPerDayUnit}
               </p>
               <p className="text-[10px] text-slate-500">
-                {fmtNum(video.viewCount)} {t.viewsUnit} · {fmtAge(video.daysSincePublished)}
+                {fmtNum(video.viewCount)} {t.viewsUnit} · {fmtAge(video.daysSincePublished, t)}
               </p>
             </div>
 
