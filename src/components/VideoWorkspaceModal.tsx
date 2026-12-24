@@ -35,12 +35,22 @@ const SPEECH_LOCALE: Record<string, string> = {
   ar: "ar-SA",
 };
 
+const PLAYER_LANGS = [
+  { code: "fr", label: "Français" },
+  { code: "en", label: "English" },
+  { code: "es", label: "Español" },
+  { code: "de", label: "Deutsch" },
+  { code: "pt", label: "Português" },
+  { code: "ar", label: "العربية" },
+];
+
 export function VideoWorkspaceModal({
   video,
   targetLang,
   query,
   isSaved,
   onToggleSave,
+  onLanguageChange,
   onClose,
 }: {
   video: ViraltorVideoResult;
@@ -48,17 +58,27 @@ export function VideoWorkspaceModal({
   query: string;
   isSaved: boolean;
   onToggleSave: () => void;
+  onLanguageChange?: (lang: string) => void;
   onClose: () => void;
 }) {
+  const [activeLang, setActiveLang] = useState(targetLang);
   const [study, setStudy] = useState<StudyGuide | null>(null);
   const [loadingStudy, setLoadingStudy] = useState(true);
   const [speaking, setSpeaking] = useState(false);
 
-  // Charge la fiche d'apprentissage + script audio IA dans la langue de l'utilisateur
+  useEffect(() => {
+    setActiveLang(targetLang);
+  }, [targetLang]);
+
+  // Charge la fiche d'apprentissage + script audio IA dès que la langue change
   useEffect(() => {
     let cancelled = false;
     setLoadingStudy(true);
     setStudy(null);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+    }
 
     (async () => {
       try {
@@ -71,7 +91,7 @@ export function VideoWorkspaceModal({
             channelTitle: video.channelTitle,
             aiSummary: video.aiSummary,
             sentimentReason: video.sentimentReason,
-            targetLang,
+            targetLang: activeLang,
             query,
             topComments: video.topCommentsSample,
           }),
@@ -93,7 +113,7 @@ export function VideoWorkspaceModal({
         window.speechSynthesis.cancel();
       }
     };
-  }, [video, targetLang, query]);
+  }, [video, activeLang, query]);
 
   // Ferme avec Échap
   useEffect(() => {
@@ -113,7 +133,7 @@ export function VideoWorkspaceModal({
     }
     const text = study?.voiceScript || `${video.translatedTitle}. ${video.aiSummary}`;
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = SPEECH_LOCALE[targetLang] ?? "fr-FR";
+    utter.lang = SPEECH_LOCALE[activeLang] ?? "fr-FR";
     utter.rate = 1.02;
     utter.onend = () => setSpeaking(false);
     utter.onerror = () => setSpeaking(false);
@@ -123,8 +143,8 @@ export function VideoWorkspaceModal({
   }
 
   const embedUrl = `https://www.youtube.com/embed/${video.videoId}?autoplay=1&rel=0&cc_load_policy=1&cc_lang_pref=${encodeURIComponent(
-    targetLang
-  )}&hl=${encodeURIComponent(targetLang)}`;
+    activeLang
+  )}&hl=${encodeURIComponent(activeLang)}`;
 
   return (
     <div
@@ -204,15 +224,32 @@ export function VideoWorkspaceModal({
               />
             </div>
 
-            {/* Info sous-titres + métriques clés */}
+            {/* Info sous-titres + sélecteur de langue en direct dans le lecteur */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#0EA5E9]/25 bg-[#0EA5E9]/8 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-300">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#0284C7] dark:text-[#38BDF8]">
                 <Languages className="h-4 w-4" />
-                Sous-titres auto demandés en {targetLang.toUpperCase()}
+                Traduire la vidéo &amp; l&apos;audio en :
               </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Langue d&apos;origine : {video.originalLang}
-              </span>
+              <div className="flex items-center gap-2">
+                <select
+                  value={activeLang}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setActiveLang(next);
+                    onLanguageChange?.(next);
+                  }}
+                  className="rounded-lg border border-[#0EA5E9]/40 bg-white px-2.5 py-1 text-xs font-bold text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-white"
+                >
+                  {PLAYER_LANGS.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  (Origine : {video.originalLang})
+                </span>
+              </div>
             </div>
 
             {/* 3 scores Viraltor */}
@@ -255,14 +292,14 @@ export function VideoWorkspaceModal({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold uppercase tracking-wider text-[#2563EB] dark:text-[#38BDF8]">
                   <Volume2 className="h-4 w-4" />
-                  Audio &amp; Doublage IA ({targetLang.toUpperCase()})
+                  Audio &amp; Doublage IA ({activeLang.toUpperCase()})
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
                   <Crown className="h-2.5 w-2.5" /> PRO bientôt
                 </span>
               </div>
               <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
-                Écoute la synthèse vocale traduite en {targetLang.toUpperCase()} pendant que tu parcours la vidéo. Le doublage intégral synchronisé (voix studio IA) arrive en version PRO.
+                Écoute la synthèse vocale traduite en {activeLang.toUpperCase()} pendant que tu parcours la vidéo. Le doublage intégral synchronisé (voix studio IA) arrive en version PRO.
               </p>
               <button
                 type="button"
@@ -278,7 +315,7 @@ export function VideoWorkspaceModal({
                 ) : (
                   <>
                     <Volume2 className="h-4 w-4" />
-                    Écouter le résumé traduit en {targetLang.toUpperCase()}
+                    Écouter le résumé traduit en {activeLang.toUpperCase()}
                   </>
                 )}
               </button>
@@ -289,7 +326,7 @@ export function VideoWorkspaceModal({
               {loadingStudy ? (
                 <div className="flex items-center gap-2.5 py-6 text-xs text-slate-500">
                   <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
-                  Génération de ta fiche de cours IA en {targetLang.toUpperCase()}...
+                  Génération de ta fiche de cours IA en {activeLang.toUpperCase()}...
                 </div>
               ) : study ? (
                 <>

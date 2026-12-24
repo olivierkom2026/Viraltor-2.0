@@ -114,6 +114,7 @@ export default function ViraltorWorkspacePage() {
   const [targetLang, setTargetLang] = useState("fr");
   const [worldwide, setWorldwide] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [translating, setTranslating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ViraltorSearchResponse | null>(null);
   const [dark, setDark] = useState(false);
@@ -170,6 +171,72 @@ export default function ViraltorWorkspacePage() {
     setError(null);
     setQuery("");
     setSidebarOpen(false);
+  }
+
+  /** Changement de langue AUTONOME : retraduit instantanément tous les résultats affichés */
+  async function handleLanguageChange(newLang: string) {
+    setTargetLang(newLang);
+    if (!data || data.results.length === 0) return;
+
+    setTranslating(true);
+    try {
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetLang: newLang,
+          items: data.results.map((v) => ({
+            videoId: v.videoId,
+            originalTitle: v.originalTitle,
+            aiSummary: v.aiSummary,
+            sentimentReason: v.sentimentReason,
+          })),
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          items?: {
+            videoId: string;
+            translatedTitle: string;
+            aiSummary: string;
+            sentimentReason: string;
+          }[];
+        };
+        const map = new Map((json.items ?? []).map((i) => [i.videoId, i]));
+        setData((prev) => {
+          if (!prev) return prev;
+          const updatedResults = prev.results.map((v) => {
+            const tr = map.get(v.videoId);
+            if (!tr) return v;
+            return {
+              ...v,
+              translatedTitle: tr.translatedTitle || v.translatedTitle,
+              aiSummary: tr.aiSummary || v.aiSummary,
+              sentimentReason: tr.sentimentReason || v.sentimentReason,
+              isTranslated:
+                v.originalLang.toLowerCase() !== newLang.toLowerCase() ||
+                (tr.translatedTitle || "").toLowerCase() !== v.originalTitle.toLowerCase(),
+            };
+          });
+          return { ...prev, targetLang: newLang, results: updatedResults };
+        });
+        setActiveVideo((prev) => {
+          if (!prev) return prev;
+          const tr = map.get(prev.videoId);
+          if (!tr) return prev;
+          return {
+            ...prev,
+            translatedTitle: tr.translatedTitle || prev.translatedTitle,
+            aiSummary: tr.aiSummary || prev.aiSummary,
+            sentimentReason: tr.sentimentReason || prev.sentimentReason,
+          };
+        });
+      }
+    } catch {
+      // non bloquant
+    } finally {
+      setTranslating(false);
+    }
   }
 
   async function runSearch(customQuery?: string) {
@@ -541,7 +608,8 @@ export default function ViraltorWorkspacePage() {
                       <span className="text-slate-500 dark:text-slate-400">Langue :</span>
                       <select
                         value={targetLang}
-                        onChange={(e) => setTargetLang(e.target.value)}
+                        onChange={(e) => handleLanguageChange(e.target.value)}
+                        disabled={translating}
                         className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                       >
                         {LANG_OPTIONS.map((l) => (
@@ -550,6 +618,11 @@ export default function ViraltorWorkspacePage() {
                           </option>
                         ))}
                       </select>
+                      {translating && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-[#38BDF8]">
+                          <Loader2 className="h-3 w-3 animate-spin" /> Traduction IA…
+                        </span>
+                      )}
                     </div>
                   </div>
                 </form>
@@ -714,6 +787,7 @@ export default function ViraltorWorkspacePage() {
           query={data?.query ?? query}
           isSaved={isVideoSaved(activeVideo.videoId)}
           onToggleSave={() => toggleSaveVideo(activeVideo)}
+          onLanguageChange={handleLanguageChange}
           onClose={() => setActiveVideo(null)}
         />
       )}

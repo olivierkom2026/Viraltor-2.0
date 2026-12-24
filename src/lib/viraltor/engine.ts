@@ -53,7 +53,7 @@ async function callGroqJson<T>(system: string, user: string, fallback: T): Promi
       body: JSON.stringify({
         model: GROQ_MODEL,
         temperature: 0.2,
-        max_tokens: 1800,
+        max_tokens: 2600,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: system },
@@ -75,9 +75,10 @@ async function callGroqJson<T>(system: string, user: string, fallback: T): Promi
 }
 
 /**
- * 1) Expansion multilingue IA : traduit la requête utilisateur dans les
- *    langues les plus riches sur YouTube (ex: EN + langue cible + ES)
- *    pour dénicher les meilleures solutions mondiales sans barrière.
+ * 1) Expansion MONDIALE multilingue IA :
+ *    Génère 5 requêtes YouTube idiomatiques dans les plus grands bassins
+ *    mondiaux (Anglais US/UK en priorité, langue de l'utilisateur, Espagnol,
+ *    Portugais, Allemand) pour ne jamais rester enfermé dans un seul pays.
  */
 async function expandQueriesMultilingual(
   query: string,
@@ -88,28 +89,37 @@ async function expandQueriesMultilingual(
     return [{ lang: targetLang, query }];
   }
 
-  const langsToQuery = Array.from(new Set([targetLang, "en", "es"])).slice(0, 3);
-  const fallback = [{ lang: targetLang, query }];
+  // Anglais toujours en #1 (plus grand vivier mondial US/UK/Global) + langue user + ES + PT + DE
+  const langsToQuery = Array.from(
+    new Set(["en", targetLang, "es", "pt", "de"])
+  ).slice(0, 5);
+
+  const fallback = [
+    { lang: "en", query: `${query} full tutorial guide` },
+    { lang: targetLang, query },
+    { lang: "es", query: `${query} tutorial completo` },
+  ];
 
   const parsed = await callGroqJson<{
     queries?: { lang: string; query: string }[];
   }>(
-    `Tu es un moteur de recherche YouTube multilingue. Traduis et optimise la requête de recherche utilisateur en requêtes YouTube naturelles (orientées tutoriel / cours / solution concrète) dans chacune des langues demandées. Réponds STRICTEMENT en JSON: {"queries":[{"lang":"en","query":"..."},...]}`,
+    `Tu es un moteur de recherche YouTube MONDIAL. Traduis et adapte la requête utilisateur en une requête YouTube idiomatique et naturelle (orientée meilleur tutoriel, cours, stratégie ou solution concrète) dans CHACUNE des langues demandées.
+IMPORTANT : chaque requête DOIT utiliser des mots natifs de la langue cible (par ex. en anglais ajoute "full course" ou "step by step guide", en espagnol "curso completo", en portugais "passo a passo", en allemand "anleitung tutorial") pour que YouTube renvoie de VRAIES chaînes de ce pays/langue et pas toujours du français.
+Réponds STRICTEMENT en JSON : {"queries":[{"lang":"en","query":"..."},...]}`,
     `Requête originale: "${query}"\nLangues demandées: ${langsToQuery.join(", ")}`,
     { queries: fallback }
   );
 
   const list = (parsed.queries ?? []).filter(
-    (q) => q && typeof q.lang === "string" && typeof q.query === "string" && q.query.trim().length > 0
+    (q) =>
+      q &&
+      typeof q.lang === "string" &&
+      typeof q.query === "string" &&
+      q.query.trim().length > 0
   );
   if (list.length === 0) return fallback;
 
-  // Toujours inclure la requête originale si absente
-  const hasOriginal = list.some(
-    (q) => q.query.trim().toLowerCase() === query.trim().toLowerCase()
-  );
-  if (!hasOriginal) list.unshift({ lang: targetLang, query });
-  return list.slice(0, 3);
+  return list.slice(0, 5);
 }
 
 type RawYtVideo = {
@@ -125,17 +135,15 @@ type RawYtVideo = {
   viewCount: number;
   likeCount: number;
   commentCount: number;
-  defaultAudioLanguage?: string;
 };
 
-/** 2) Recherche YouTube Data API v3 + stats complètes (1 + 1 unités par lot) */
+/** 2) Recherche YouTube Data API v3 mondiale (sans restriction de pays) + stats complètes */
 async function searchYouTubeMulti(
   queries: { lang: string; query: string }[],
   maxPerLang = 6
 ): Promise<RawYtVideo[]> {
   const apiKey = getYouTubeKey();
 
-  // Recherches en parallèle pour chaque langue
   const searchBatches = await Promise.all(
     queries.map(async (q) => {
       const params = new URLSearchParams({
@@ -162,7 +170,7 @@ async function searchYouTubeMulti(
     })
   );
 
-  // Déduplication par videoId
+  // Déduplication par videoId en préservant la diversité linguistique
   const seen = new Map<string, string>();
   for (const batch of searchBatches) {
     for (const item of batch) {
@@ -170,10 +178,9 @@ async function searchYouTubeMulti(
     }
   }
 
-  const videoIds = Array.from(seen.keys()).slice(0, 16);
+  const videoIds = Array.from(seen.keys()).slice(0, 28);
   if (videoIds.length === 0) return [];
 
-  // Récupération détaillée (snippet, statistics, contentDetails) en 1 seul appel
   const vParams = new URLSearchParams({
     part: "snippet,statistics,contentDetails",
     id: videoIds.join(","),
@@ -210,11 +217,12 @@ async function searchYouTubeMulti(
 
   return (vJson.items ?? []).map((v) => ({
     videoId: v.id,
-    queryLang:
+    queryLang: (
       v.snippet?.defaultAudioLanguage?.slice(0, 2) ||
       v.snippet?.defaultLanguage?.slice(0, 2) ||
       seen.get(v.id) ||
-      "en",
+      "en"
+    ).toLowerCase(),
     title: v.snippet?.title ?? "",
     description: v.snippet?.description ?? "",
     publishedAt: v.snippet?.publishedAt ?? new Date().toISOString(),
@@ -261,7 +269,7 @@ async function fetchChannelCreationDates(
   return map;
 }
 
-/** 4) Dislikes via Return YouTube Dislike (timeout rapide 2.5s, fallback gracieux) */
+/** 4) Dislikes via Return YouTube Dislike (timeout rapide 2.5s) */
 async function fetchDislikes(videoId: string): Promise<{ likes: number; dislikes: number } | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
@@ -284,7 +292,7 @@ async function fetchDislikes(videoId: string): Promise<{ likes: number; dislikes
 }
 
 /** 5) Top commentaires réels pour analyse de sentiment IA (Critère 2) */
-async function fetchTopComments(videoId: string, maxResults = 8): Promise<string[]> {
+async function fetchTopComments(videoId: string, maxResults = 6): Promise<string[]> {
   try {
     const params = new URLSearchParams({
       part: "snippet",
@@ -308,7 +316,7 @@ async function fetchTopComments(videoId: string, maxResults = 8): Promise<string
     return (json.items ?? [])
       .map((i) => i.snippet?.topLevelComment?.snippet?.textDisplay?.trim() ?? "")
       .filter((t) => t.length > 4)
-      .map((t) => t.slice(0, 220));
+      .map((t) => t.slice(0, 200));
   } catch {
     return [];
   }
@@ -322,7 +330,7 @@ type AiVideoAnalysis = {
   aiSummary: string;
 };
 
-/** 6) Passe IA unique Groq : traduction + sentiment commentaires + mini-résumé */
+/** 6) Passe IA unique Groq : traduction complète en targetLang + sentiment commentaires + résumé */
 async function analyzeVideosWithAi(
   videos: { video: RawYtVideo; comments: string[] }[],
   targetLang: string,
@@ -338,17 +346,17 @@ async function analyzeVideosWithAi(
     videoId: video.videoId,
     title: video.title,
     lang: video.queryLang,
-    description: video.description.slice(0, 240),
-    comments: comments.slice(0, 6),
+    description: video.description.slice(0, 200),
+    comments: comments.slice(0, 5),
   }));
 
   const res = await callGroqJson<{ items?: AiVideoAnalysis[] }>(
-    `Tu es le moteur IA de Viraltor. Pour chaque vidéo YouTube fournie, réponds STRICTEMENT en JSON {"items":[...]} dans la langue cible (${langName}) :
+    `Tu es le moteur IA mondial de Viraltor. Pour CHAQUE vidéo YouTube fournie (qu'elle soit en anglais, français, espagnol, portugais, allemand, chinois, etc.), réponds STRICTEMENT en JSON {"items":[...]} intégralement dans la langue cible (${langName}) :
 - videoId: identique à l'entrée
-- translatedTitle: titre naturel traduit en ${langName} (ou inchangé s'il est déjà en ${langName})
+- translatedTitle: titre traduit naturellement en ${langName} (OBLIGATOIREMENT en ${langName} !)
 - sentiment: "positive" (retours très positifs/utiles), "mixed" (avis partagés), "negative" (critiques/obsolète/décevant), ou "unknown" (pas assez de commentaires)
-- sentimentReason: 1 phrase courte en ${langName} expliquant ce que disent les commentaires
-- aiSummary: 1 à 2 phrases concises en ${langName} expliquant pourquoi cette vidéo répond à la recherche "${userQuery}"`,
+- sentimentReason: 1 phrase courte en ${langName} résumant ce que disent les commentaires
+- aiSummary: 1 à 2 phrases concises en ${langName} expliquant la valeur de cette solution pour "${userQuery}"`,
     JSON.stringify(payload),
     { items: [] }
   );
@@ -360,8 +368,8 @@ async function analyzeVideosWithAi(
 }
 
 /**
- * Moteur principal Viraltor — exécute les 4 critères d'analyse et renvoie
- * le classement trié par Score Viraltor (0–100).
+ * Moteur principal Viraltor — recherche mondiale multi-langues,
+ * retourne les 12 meilleures solutions classées par Score Viraltor (0–100).
  */
 export async function runViraltorSearch(options: {
   query: string;
@@ -372,11 +380,11 @@ export async function runViraltorSearch(options: {
   const targetLang = (options.targetLang || "fr").toLowerCase().slice(0, 2);
   const worldwide = options.worldwide !== false;
 
-  // Étape 1 : expansion multilingue
+  // Étape 1 : expansion mondiale (5 langues si worldwide)
   const searchedQueries = await expandQueriesMultilingual(query, targetLang, worldwide);
 
-  // Étape 2 : récupération des candidats YouTube
-  const rawVideos = await searchYouTubeMulti(searchedQueries, worldwide ? 5 : 10);
+  // Étape 2 : récupération des candidats YouTube mondiaux
+  const rawVideos = await searchYouTubeMulti(searchedQueries, worldwide ? 6 : 12);
   if (rawVideos.length === 0) {
     return {
       query,
@@ -389,7 +397,7 @@ export async function runViraltorSearch(options: {
     };
   }
 
-  // Pré-tri par vélocité brute pour garder les 10 meilleurs candidats à analyser en profondeur
+  // Pré-tri par vélocité brute (vues/jour) sur tout le bassin mondial → top 12
   const now = Date.now();
   const withVelocity = rawVideos
     .map((v) => {
@@ -397,7 +405,7 @@ export async function runViraltorSearch(options: {
       return { video: v, days, viewsPerDay: v.viewCount / days };
     })
     .sort((a, b) => b.viewsPerDay - a.viewsPerDay)
-    .slice(0, 10);
+    .slice(0, 12);
 
   // Étape 3 : appels parallèles (dates de création des chaînes + RYD dislikes + top commentaires)
   const [channelDates, rydResults, commentsResults] = await Promise.all([
@@ -406,7 +414,7 @@ export async function runViraltorSearch(options: {
     Promise.all(withVelocity.map((x) => fetchTopComments(x.video.videoId, 6))),
   ]);
 
-  // Étape 4 : passe IA Groq (traduction + sentiment commentaires + résumé)
+  // Étape 4 : passe IA Groq (traduction complète en targetLang + sentiment + résumé)
   const aiMap = await analyzeVideosWithAi(
     withVelocity.map((x, idx) => ({
       video: x.video,
@@ -416,7 +424,6 @@ export async function runViraltorSearch(options: {
     query
   );
 
-  // Normalisation de la vélocité (échelle log pour éviter qu'un seul méga-hit écrase tout)
   const maxLogVel = Math.max(
     1,
     ...withVelocity.map((x) => Math.log10(x.viewsPerDay + 1))
@@ -433,7 +440,7 @@ export async function runViraltorSearch(options: {
     const freshnessBonus = item.days <= 90 ? 12 : item.days <= 365 ? 6 : 0;
     const velocityScore = Math.min(100, Math.round((logVel / maxLogVel) * 88 + freshnessBonus));
 
-    // Critère 1 (25 %) : Ratio Likes / Dislikes (RYD si dispo, sinon ratio Likes/Vues)
+    // Critère 1 (25 %) : Ratio Likes / Dislikes
     let likeRatioPct: number;
     let likeSource: "ryd" | "engagement";
     let dislikeCount: number | null = null;
@@ -443,7 +450,6 @@ export async function runViraltorSearch(options: {
       dislikeCount = ryd.dislikes;
       likeRatioPct = Math.round((ryd.likes / (ryd.likes + ryd.dislikes)) * 1000) / 10;
       likeSource = "ryd";
-      // 98%+ = 100 pts, 90% = 75 pts, <70% = faible
       approvalScore = Math.max(0, Math.min(100, Math.round(((likeRatioPct - 60) / 39) * 100)));
     } else {
       const engRate = v.viewCount > 0 ? (v.likeCount / v.viewCount) * 100 : 0;
@@ -459,13 +465,12 @@ export async function runViraltorSearch(options: {
       sentiment === "positive"
         ? 60
         : sentiment === "mixed"
-          ? Math.round(35 + (velocityScore / 100) * 15) // pondéré par vues/période !
+          ? Math.round(35 + (velocityScore / 100) * 15)
           : sentiment === "negative"
             ? 10
             : 35;
     const engagementScore = Math.min(100, commentVolumeScore + sentimentBase);
 
-    // Score Viraltor global (50% vélocité · 25% likes/dislikes · 25% commentaires+sentiment)
     const total = Math.round(
       velocityScore * 0.5 + approvalScore * 0.25 + engagementScore * 0.25
     );
@@ -477,7 +482,7 @@ export async function runViraltorSearch(options: {
 
     const translatedTitle = ai?.translatedTitle?.trim() || v.title;
     const isTranslated =
-      v.queryLang.toLowerCase() !== targetLang &&
+      v.queryLang.toLowerCase() !== targetLang ||
       translatedTitle.toLowerCase() !== v.title.toLowerCase();
 
     return {
@@ -506,11 +511,11 @@ export async function runViraltorSearch(options: {
       sentimentReason:
         ai?.sentimentReason ??
         (v.commentCount > 0
-          ? `${v.commentCount.toLocaleString("fr-FR")} commentaires actifs sur cette solution.`
+          ? `${v.commentCount.toLocaleString("fr-FR")} commentaires actifs.`
           : "Peu de commentaires pour l'instant."),
       aiSummary:
         ai?.aiSummary ??
-        "Vidéo sélectionnée pour sa forte dynamique de vues et son taux d'approbation.",
+        "Solution mondiale sélectionnée pour sa forte vélocité et son approbation.",
       scores: {
         total,
         velocity: velocityScore,
