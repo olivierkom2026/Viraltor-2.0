@@ -65,6 +65,7 @@ type SpeakerProfile = {
 type YTPlayerInstance = {
   mute: () => void;
   unMute: () => void;
+  isMuted?: () => boolean;
   getCurrentTime: () => number;
   getPlayerState: () => number;
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
@@ -428,8 +429,11 @@ export function VideoWorkspaceModal({
         return;
       }
 
+      // Coupe le son original UNIQUEMENT s'il n'est pas déjà muet (évite tout clignotement de l'icône YouTube !)
       try {
-        player.mute();
+        if (typeof player.isMuted === "function" && !player.isMuted()) {
+          player.mute();
+        }
       } catch {
         // ignore
       }
@@ -517,7 +521,7 @@ export function VideoWorkspaceModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dubActive, dubSegments, speakerProfile, activeLang, video.videoId]);
 
-  /** Lance le Studio de préparation du doublage : progression proportionnelle 1 % → 100 % selon la durée */
+  /** Lance le Studio de préparation du doublage COMPLET (toute la durée de la vidéo, lot par lot, 1 % → 100 %) */
   async function toggleSynchronizedDubbing() {
     if (dubActive) {
       stopDubbing(true);
@@ -527,12 +531,7 @@ export function VideoWorkspaceModal({
     setDubLoading(true);
     setDubError(null);
     setDubProgress(2);
-    setDubStatusText("Extraction du script horodaté & analyse de la voix (sexe, âge, ton)…");
-
-    // Progression fluide 2 % → 34 % pendant que Gemini analyse la vidéo complète
-    const creepTimer = setInterval(() => {
-      setDubProgress((p) => (p < 34 ? p + 2 : p));
-    }, 650);
+    setDubStatusText("Extraction du script complet de la vidéo & analyse de la voix (sexe, âge, ton)…");
 
     try {
       ytPlayerRef.current?.pauseVideo();
@@ -551,14 +550,16 @@ export function VideoWorkspaceModal({
           targetLang: activeLang,
         }),
       });
-      clearInterval(creepTimer);
       const json = (await res.json()) as {
+        mode?: "full_captions_batches" | "direct_segments";
+        totalBlocks?: number;
+        batches?: { startSec: number; endSec: number; text: string }[][];
         segments?: DubSegment[];
         speakerProfile?: SpeakerProfile;
         error?: string;
       };
-      if (!res.ok || !json.segments || json.segments.length === 0) {
-        throw new Error("Impossible de préparer le doublage sur cette vidéo.");
+      if (!res.ok) {
+        throw new Error("Impossible d'analyser cette vidéo pour le doublage.");
       }
 
       const profile: SpeakerProfile = json.speakerProfile ?? {
@@ -569,10 +570,6 @@ export function VideoWorkspaceModal({
         pace: "normal",
       };
       setSpeakerProfile(profile);
-      setDubSegments(json.segments);
-      currentSegIdxRef.current = -1;
-      playedSegsRef.current.clear();
-      lastTimeRef.current = 0;
 
       const genderLabel = profile.primaryGender === "female" ? "Voix Femme" : "Voix Homme";
       const ageLabel =
@@ -584,23 +581,65 @@ export function VideoWorkspaceModal({
               ? "Jeune"
               : "Adulte";
 
-      setDubProgress(38);
-      setDubStatusText(
-        `${genderLabel} (${ageLabel}) détectée · Préparation des pistes audio HD (${activeLang.toUpperCase()})…`
-      );
+      let allSegments: DubSegment[] = [];
 
-      // Précharge jusqu'à 6 blocs audio HD (toute la vidéo si courte, ~1m30 d'avance si longue) par paires de 2
-      const preloadCount = Math.min(6, json.segments.length);
+      if (json.mode === "full_captions_batches" && Array.isArray(json.batches) && json.batches.length > 0) {
+        const totalBatches = json.batches.length;
+        setDubProgress(12);
+        setDubStatusText(
+          `${genderLabel} (${ageLabel}) détectée · Traduction complète (${totalBatches} chapitres)…`
+        );
+
+        // Traduit TOUS les lots de la vidéo (du début 00:00 jusqu'à la fin !)
+        for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+          const bRes = await fetch("/api/dubbing/translate-batch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              batch: json.batches[bIdx],
+              targetLang: activeLang,
+              primaryGender: profile.primaryGender,
+              ageGroup: profile.ageGroup,
+            }),
+          });
+          if (bRes.ok) {
+            const bJson = (await bRes.json()) as { segments?: DubSegment[] };
+            if (Array.isArray(bJson.segments)) {
+              allSegments = [...allSegments, ...bJson.segments];
+            }
+          }
+          const pct = 12 + Math.round(((bIdx + 1) / totalBatches) * 43);
+          setDubProgress(pct);
+          setDubStatusText(
+            `${genderLabel} (${ageLabel}) · Script traduit : chapitre ${bIdx + 1}/${totalBatches}…`
+          );
+        }
+      } else if (Array.isArray(json.segments) && json.segments.length > 0) {
+        allSegments = json.segments;
+        setDubProgress(55);
+      }
+
+      if (allSegments.length === 0) {
+        throw new Error("Aucun script exploitable trouvé pour cette vidéo.");
+      }
+
+      setDubSegments(allSegments);
+      currentSegIdxRef.current = -1;
+      playedSegsRef.current.clear();
+      lastTimeRef.current = 0;
+
+      // Pré-génération des pistes audio HD Gemini TTS (jusqu'à 8 blocs initiaux = ~2 minutes d'avance garantie !)
+      const preloadCount = Math.min(8, allSegments.length);
       let readyCount = 0;
       for (let i = 0; i < preloadCount; i += 2) {
         const pair = [i, i + 1].filter((idx) => idx < preloadCount);
         await Promise.all(
           pair.map((idx) =>
-            getSegmentAudioUrl(idx, json.segments!, profile).then((url) => {
+            getSegmentAudioUrl(idx, allSegments, profile).then((url) => {
               readyCount += 1;
-              setDubProgress(38 + Math.round((readyCount / preloadCount) * 60));
+              setDubProgress(55 + Math.round((readyCount / preloadCount) * 44));
               setDubStatusText(
-                `${genderLabel} (${ageLabel}) · Synthèse vocale HD (${readyCount}/${preloadCount} blocs prêts)…`
+                `${genderLabel} (${ageLabel}) · Synthèse vocale HD (${readyCount}/${preloadCount} pistes prêtes)…`
               );
               return url;
             })
@@ -609,7 +648,7 @@ export function VideoWorkspaceModal({
       }
 
       setDubProgress(100);
-      setDubStatusText("Doublage studio prêt ! Lancement synchronisé…");
+      setDubStatusText(`Doublage complet prêt (${allSegments.length} séquences) ! Lancement…`);
 
       try {
         ytPlayerRef.current?.mute();
@@ -620,7 +659,6 @@ export function VideoWorkspaceModal({
       }
       setDubActive(true);
     } catch (e) {
-      clearInterval(creepTimer);
       setDubError(
         e instanceof Error ? e.message : "Erreur temporaire du doublage IA."
       );

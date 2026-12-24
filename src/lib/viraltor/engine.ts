@@ -97,42 +97,51 @@ async function buildSmartWorldwideQueries(
     };
   }
 
-  const parsed = await callAiJson<{
-    shortEn?: string;
-    translations?: Record<string, string>;
-  }>(
-    `Tu es le traducteur de recherche YouTube MONDIALE de Viraltor.
+  const transSystem = `Tu es le traducteur de recherche YouTube MONDIALE de Viraltor.
 Pour la requête utilisateur donnée :
 1. Donne "shortEn" : 3 à 4 mots-clés anglais ultra-efficaces sur YouTube.
-2. Traduis la requête en une formulation YouTube COURTE (3 à 5 mots-clés naturels) dans CHACUNE des 12 langues suivantes :
+2. Traduis OBLIGATOIREMENT la requête en une formulation YouTube COURTE (3 à 5 mots-clés naturels) dans CHACUNE des 12 langues suivantes (clés en minuscules) :
 fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr.
-Réponds STRICTEMENT en JSON :
-{"shortEn":"...","translations":{"fr":"...","en":"...","es":"...","pt":"...","de":"...","it":"...","ar":"...","hi":"...","zh":"...","ja":"...","ko":"...","tr":"..."}}`,
-    `Requête utilisateur : "${query}"`,
-    { shortEn: basicFallback, translations: {} }
-  );
+Réponds STRICTEMENT en JSON valide :
+{"shortEn":"...","translations":{"fr":"...","en":"...","es":"...","pt":"...","de":"...","it":"...","ar":"...","hi":"...","zh":"...","ja":"...","ko":"...","tr":"..."}}`;
 
-  const shortFallbackEn = parsed.shortEn?.trim() || basicFallback;
-  const translations = parsed.translations ?? {};
-  const specs: SearchQuerySpec[] = [];
-  const seen = new Set<string>();
+  let parsed = await callAiJson<{
+    shortEn?: string;
+    translations?: Record<string, string>;
+  }>(transSystem, `Requête utilisateur : "${query}"`, {
+    shortEn: basicFallback,
+    translations: {},
+  });
 
-  for (const code of ALL_LANG_CODES) {
-    const q = typeof translations[code] === "string" ? translations[code].trim() : "";
-    if (q.length >= 2) {
-      const key = `${code}:${q.toLowerCase()}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        specs.push({ lang: code, query: q });
+  // Normalisation insensible à la casse des clés renvoyées par l'IA
+  const normTranslations = (raw?: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw ?? {})) {
+      if (typeof v === "string" && v.trim().length >= 2) {
+        out[k.toLowerCase().slice(0, 2)] = v.trim();
       }
     }
+    return out;
+  };
+
+  let translations = normTranslations(parsed.translations);
+
+  // Si moins de 8 langues ont été traduites (ex. réponse IA partielle), on relance une passe dédiée
+  if (Object.keys(translations).length < 8) {
+    const retry = await callAiJson<{ translations?: Record<string, string> }>(
+      `Traduis "${query}" dans ces 12 langues (3-5 mots YouTube chacune). JSON strict uniquement: {"translations":{"fr":"","en":"","es":"","pt":"","de":"","it":"","ar":"","hi":"","zh":"","ja":"","ko":"","tr":""}}`,
+      query,
+      { translations: {} }
+    );
+    translations = { ...normTranslations(retry.translations), ...translations };
   }
 
-  if (!specs.some((s) => s.lang === "en")) {
-    specs.unshift({ lang: "en", query: shortFallbackEn });
-  }
-  if (!specs.some((s) => s.lang === targetLang)) {
-    specs.push({ lang: targetLang, query });
+  const shortFallbackEn = parsed.shortEn?.trim() || translations["en"] || basicFallback;
+  const specs: SearchQuerySpec[] = [];
+
+  for (const code of ALL_LANG_CODES) {
+    const q = translations[code] || (code === targetLang ? query : shortFallbackEn);
+    specs.push({ lang: code, query: q });
   }
 
   // Passe fraîcheur mondiale (< 12 mois) en plus des 12 langues
@@ -231,13 +240,18 @@ async function runBatchedSearch(
   const seen = new Map<string, string>();
   let quotaExceeded = false;
 
-  // Étape 1 : Découverte YouTube publique en 1 vague parallèle (0 unité de quota search.list !)
+  // Étape 1 : Découverte YouTube publique en parallèle sur TOUTES les 12 langues (0 unité de quota search.list !)
   const webBatches = await Promise.all(
-    queries.map((q) => discoverYouTubeWebIds(q, q.recentOnly ? 10 : maxPerQuery))
+    queries.map((q) => discoverYouTubeWebIds(q, q.recentOnly ? 6 : maxPerQuery))
   );
-  for (const batch of webBatches) {
-    for (const item of batch) {
-      if (!seen.has(item.videoId)) seen.set(item.videoId, item.queryLang);
+  // Distribution équitable par langue : on prend en round-robin pour qu'aucune langue n'écrase les 11 autres
+  const maxBatchLen = Math.max(0, ...webBatches.map((b) => b.length));
+  for (let round = 0; round < maxBatchLen; round++) {
+    for (const batch of webBatches) {
+      const item = batch[round];
+      if (item && !seen.has(item.videoId)) {
+        seen.set(item.videoId, item.queryLang);
+      }
     }
   }
 

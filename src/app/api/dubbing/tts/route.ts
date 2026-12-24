@@ -4,21 +4,6 @@ export const maxDuration = 60;
 
 const TTS_MODEL = "gemini-2.5-flash-preview-tts";
 
-const LANG_NAMES: Record<string, string> = {
-  fr: "French",
-  en: "English",
-  es: "Spanish",
-  pt: "Portuguese",
-  de: "German",
-  it: "Italian",
-  ar: "Arabic",
-  hi: "Hindi",
-  zh: "Chinese",
-  ja: "Japanese",
-  ko: "Korean",
-  tr: "Turkish",
-};
-
 /** Encapsule un buffer PCM 16-bit mono (24 kHz) dans un conteneur WAV standard */
 function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
   const byteRate = (sampleRate * channels * bitsPerSample) / 8;
@@ -51,40 +36,24 @@ function pickStudioVoice(gender?: string, ageGroup?: string, pace?: string): str
   return pace === "energetic" || ageGroup === "young_adult" ? "Puck" : "Charon";
 }
 
-function ageDirection(ageGroup?: string, gender?: string): string {
-  if (ageGroup === "child") {
-    return gender === "female"
-      ? "like a bright, joyful young girl"
-      : "like a bright, joyful young boy";
-  }
-  if (ageGroup === "senior") {
-    return gender === "female"
-      ? "like a warm, wise, mature grandmother"
-      : "like a warm, calm, mature grandfather";
-  }
-  if (ageGroup === "young_adult") {
-    return "like a dynamic young creator";
-  }
-  return "like a charismatic adult presenter";
-}
-
 /**
  * POST /api/dubbing/tts
- * Génère une voix studio naturelle HD via Gemini 2.5 Flash TTS
- * en adaptant automatiquement le sexe, l'âge/maturité (enfant, jeune, adulte, senior) et le ton.
- * Règle stricte : lire le texte EXACTEMENT UNE FOIS, sans aucune répétition.
+ * Génère une voix studio naturelle HD via Gemini 2.5 Flash TTS.
+ * IMPORTANT : envoie UNIQUEMENT le texte pur à prononcer (zéro instruction parasite
+ * dans le texte) afin d'éliminer 100 % des répétitions ou bégaiements TTS.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
     text?: string;
     gender?: "male" | "female";
     ageGroup?: "child" | "young_adult" | "adult" | "senior";
-    tone?: string;
     pace?: "calm" | "normal" | "energetic";
-    targetLang?: string;
   };
 
-  const text = String(body.text ?? "").trim().slice(0, 650);
+  const text = String(body.text ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 650);
   if (!text) {
     return NextResponse.json({ error: "text_required" }, { status: 400 });
   }
@@ -95,15 +64,8 @@ export async function POST(request: NextRequest) {
   }
 
   const voiceName = pickStudioVoice(body.gender, body.ageGroup, body.pace);
-  const langName = LANG_NAMES[(body.targetLang || "fr").toLowerCase().slice(0, 2)] ?? "French";
-  const persona = ageDirection(body.ageGroup, body.gender);
-  const toneDesc = body.tone || "warm, natural and conversational";
-
-  // Instruction concise et sans ambiguïté pour éviter toute répétition TTS
-  const styledPrompt = `Read the following ${langName} transcript aloud ONCE, naturally ${persona}, with a ${toneDesc} tone. Do not repeat any sentence or add extra words:\n${text}`;
-
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18000);
+  const timer = setTimeout(() => controller.abort(), 20000);
 
   try {
     const res = await fetch(
@@ -114,7 +76,7 @@ export async function POST(request: NextRequest) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: styledPrompt }] }],
+          contents: [{ parts: [{ text }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
