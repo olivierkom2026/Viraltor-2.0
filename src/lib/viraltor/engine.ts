@@ -69,12 +69,13 @@ type SearchQuerySpec = {
   borderless?: boolean;
 };
 
+const ALL_LANG_CODES = SUPPORTED_LANGS.map((l) => l.code);
+
 /**
- * 1) Traduction multilingue intelligente (Gemini 3.5 Flash Lite + fallback Groq) :
- *    - Sélectionne dynamiquement les 6 langues les plus riches parmi les 12 langues
- *      prises en charge pour CE sujet précis (toujours EN + langue utilisateur + 4 langues mondiales)
- *    - Garde les requêtes courtes (3 à 5 mots-clés YouTube) pour éviter les recherches trop restrictives
- *    - Ajoute une passe fraîcheur mondiale (< 12 mois) pour toujours trouver des vidéos récentes.
+ * 1) Traduction automatique de la requête dans TOUTES les 12 langues prises en charge
+ *    par Viraltor (fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr) en 1 seul appel Gemini.
+ *    Grâce à la découverte YouTube 0-quota, les 12 langues sont scannées en parallèle
+ *    puis comparées entre elles sur le même barème Viraltor !
  */
 async function buildSmartWorldwideQueries(
   query: string,
@@ -98,37 +99,32 @@ async function buildSmartWorldwideQueries(
 
   const parsed = await callAiJson<{
     shortEn?: string;
-    topLangs?: { lang: string; query: string }[];
+    translations?: Record<string, string>;
   }>(
-    `Tu es le stratège de recherche YouTube MONDIALE de Viraltor.
+    `Tu es le traducteur de recherche YouTube MONDIALE de Viraltor.
 Pour la requête utilisateur donnée :
-1. Donne "shortEn" : 3 à 4 mots-clés anglais ultra-efficaces sur YouTube (ex: "profitable faceless youtube niche").
-2. Choisis les 6 langues les PLUS RICHES sur YouTube pour CE sujet parmi les 12 langues Viraltor (fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr) — en incluant TOUJOURS "en" et "${targetLang}" — et génère pour chacune une requête YouTube COURTE (3 à 5 mots-clés naturels).
+1. Donne "shortEn" : 3 à 4 mots-clés anglais ultra-efficaces sur YouTube.
+2. Traduis la requête en une formulation YouTube COURTE (3 à 5 mots-clés naturels) dans CHACUNE des 12 langues suivantes :
+fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr.
 Réponds STRICTEMENT en JSON :
-{"shortEn":"...","topLangs":[{"lang":"en","query":"..."},{"lang":"${targetLang}","query":"..."},...]}`,
+{"shortEn":"...","translations":{"fr":"...","en":"...","es":"...","pt":"...","de":"...","it":"...","ar":"...","hi":"...","zh":"...","ja":"...","ko":"...","tr":"..."}}`,
     `Requête utilisateur : "${query}"`,
-    {
-      shortEn: basicFallback,
-      topLangs: [
-        { lang: "en", query: basicFallback },
-        { lang: targetLang, query },
-        { lang: "es", query: basicFallback },
-      ],
-    }
+    { shortEn: basicFallback, translations: {} }
   );
 
   const shortFallbackEn = parsed.shortEn?.trim() || basicFallback;
+  const translations = parsed.translations ?? {};
   const specs: SearchQuerySpec[] = [];
   const seen = new Set<string>();
 
-  for (const item of parsed.topLangs ?? []) {
-    if (!item?.lang || !item?.query) continue;
-    const lang = item.lang.toLowerCase().slice(0, 2);
-    const q = item.query.trim();
-    const key = `${lang}:${q.toLowerCase()}`;
-    if (q.length >= 2 && !seen.has(key)) {
-      seen.add(key);
-      specs.push({ lang, query: q });
+  for (const code of ALL_LANG_CODES) {
+    const q = typeof translations[code] === "string" ? translations[code].trim() : "";
+    if (q.length >= 2) {
+      const key = `${code}:${q.toLowerCase()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        specs.push({ lang: code, query: q });
+      }
     }
   }
 
@@ -139,16 +135,15 @@ Réponds STRICTEMENT en JSON :
     specs.push({ lang: targetLang, query });
   }
 
-  const finalSpecs = specs.slice(0, 6);
-  // Passe fraîcheur mondiale (< 12 mois) sans restriction de langue
-  finalSpecs.push({
+  // Passe fraîcheur mondiale (< 12 mois) en plus des 12 langues
+  specs.push({
     lang: "en",
     query: shortFallbackEn,
     recentOnly: true,
     borderless: true,
   });
 
-  return { specs: finalSpecs, shortFallbackEn };
+  return { specs, shortFallbackEn };
 }
 
 type RawYtVideo = {
@@ -557,7 +552,7 @@ export async function runViraltorSearch(options: {
     searchedQueries,
     shortFallbackEn,
     query,
-    worldwide ? 8 : 15
+    worldwide ? 4 : 15
   );
 
   if (rawVideos.length === 0) {
