@@ -192,9 +192,31 @@ export function VideoWorkspaceModal({
   const lastTimeRef = useRef<number>(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Map<string, string>>(new Map());
+  const calibratedRateRef = useRef<Map<number, number>>(new Map());
   const inflightAudioRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const dubActiveRef = useRef(false);
   const dubAbortRef = useRef(false);
+
+  function measureAudioDuration(url: string): Promise<number | null> {
+    return new Promise((resolve) => {
+      const a = new Audio();
+      a.preload = "metadata";
+      const cleanup = () => {
+        a.onloadedmetadata = null;
+        a.onerror = null;
+      };
+      a.onloadedmetadata = () => {
+        const d = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : null;
+        cleanup();
+        resolve(d);
+      };
+      a.onerror = () => {
+        cleanup();
+        resolve(null);
+      };
+      a.src = url;
+    });
+  }
 
   // === ASSISTANT GEMINI + ENREGISTREUR VOCAL PRO (MediaRecorder → Gemini Audio API) ===
   const [question, setQuestion] = useState("");
@@ -334,6 +356,7 @@ export function VideoWorkspaceModal({
     setCurrentCaption("");
     currentSegIdxRef.current = -1;
     playedSegsRef.current.clear();
+    calibratedRateRef.current.clear();
     isSwitchingSegRef.current = false;
     lastTimeRef.current = 0;
     if (audioElRef.current) {
@@ -408,7 +431,10 @@ export function VideoWorkspaceModal({
     return p;
   }
 
-  // Boucle de synchronisation stricte : ZERO répétition + ajustement auto playbackRate + préchargement 3 segments
+  // Boucle de synchronisation HAUTE PRÉCISION (100 ms) :
+  // - Démarre pile à startSec
+  // - S'arrête pile à endSec quand l'orateur fait une pause ou se tait
+  // - Reste 100 % silencieux pendant les pauses/transitions de la vidéo
   useEffect(() => {
     if (!dubActive || dubSegments.length === 0) return;
 
@@ -431,7 +457,6 @@ export function VideoWorkspaceModal({
         return;
       }
 
-      // Coupe le son original UNIQUEMENT s'il n'est pas déjà muet (évite tout clignotement de l'icône YouTube !)
       try {
         if (typeof player.isMuted === "function" && !player.isMuted()) {
           player.mute();
@@ -440,8 +465,8 @@ export function VideoWorkspaceModal({
         // ignore
       }
 
-      // Si l'utilisateur recule manuellement dans la vidéo (> 3 s), on ré-autorise les segments à partir de curTime
-      if (curTime < lastTimeRef.current - 3) {
+      // Si l'utilisateur recule manuellement (> 2.5 s), on ré-autorise les répliques à partir de curTime
+      if (curTime < lastTimeRef.current - 2.5) {
         for (let i = 0; i < dubSegments.length; i++) {
           if (dubSegments[i].endSec > curTime) {
             playedSegsRef.current.delete(i);
@@ -462,17 +487,31 @@ export function VideoWorkspaceModal({
         return;
       }
       if (state === 1 && audioElRef.current && audioElRef.current.paused && currentSegIdxRef.current >= 0) {
-        audioElRef.current.play().catch(() => {});
+        const curSeg = dubSegments[currentSegIdxRef.current];
+        if (curSeg && curTime < curSeg.endSec) {
+          audioElRef.current.play().catch(() => {});
+        }
       }
       if (state !== 1 || isSwitchingSegRef.current) return;
 
+      // Arrêt STRICT dès que la personne dans la vidéo a fini sa réplique (respect exact des silences !)
+      if (currentSegIdxRef.current >= 0) {
+        const activeSeg = dubSegments[currentSegIdxRef.current];
+        if (activeSeg && curTime >= activeSeg.endSec + 0.15) {
+          if (audioElRef.current && !audioElRef.current.paused) {
+            audioElRef.current.pause();
+            audioElRef.current = null;
+          }
+          currentSegIdxRef.current = -1;
+          setCurrentCaption("");
+        }
+      }
+
+      // Cherche une réplique active à curTime (s'il y a un silence dans la vidéo, idx === -1 → silence total !)
       const idx = dubSegments.findIndex(
-        (s, i) =>
-          curTime >= s.startSec &&
-          (curTime < s.endSec || (i === dubSegments.length - 1 && curTime < s.endSec + 10))
+        (s) => curTime >= s.startSec && curTime < s.endSec - 0.1
       );
 
-      // Ne JAMAIS rejouer un segment déjà joué ou en cours !
       if (idx === -1 || idx === currentSegIdxRef.current || playedSegsRef.current.has(idx)) {
         return;
       }
@@ -482,13 +521,6 @@ export function VideoWorkspaceModal({
       playedSegsRef.current.add(idx);
       const seg = dubSegments[idx];
       setCurrentCaption(seg.text);
-
-      // Précharge les 3 segments suivants en arrière-plan
-      for (let ahead = 1; ahead <= 3; ahead++) {
-        if (idx + ahead < dubSegments.length) {
-          void getSegmentAudioUrl(idx + ahead, dubSegments, speakerProfile);
-        }
-      }
 
       try {
         if (audioElRef.current) {
@@ -501,23 +533,30 @@ export function VideoWorkspaceModal({
 
         if (audioUrl) {
           const audio = new Audio(audioUrl);
-          const windowSec = Math.max(4, seg.endSec - seg.startSec);
-          audio.onloadedmetadata = () => {
-            if (audio.duration && Number.isFinite(audio.duration)) {
-              // Ajuste subtilement la vitesse (0.94x à 1.22x) pour finir exactement au rythme de la vidéo
-              const ratio = audio.duration / windowSec;
-              if (ratio > 1.03 || ratio < 0.9) {
-                audio.playbackRate = Math.min(1.22, Math.max(0.94, ratio));
+          const preCalibrated = calibratedRateRef.current.get(idx);
+          if (preCalibrated) {
+            audio.playbackRate = preCalibrated;
+          } else {
+            const windowSec = Math.max(2, seg.endSec - seg.startSec);
+            audio.onloadedmetadata = () => {
+              if (audio.duration && Number.isFinite(audio.duration)) {
+                const ratio = audio.duration / windowSec;
+                audio.playbackRate = Math.min(1.32, Math.max(0.88, ratio));
               }
-            }
-          };
+            };
+          }
+          // Si on démarre légèrement après startSec (ex. seek au milieu d'une phrase), on recale aussi l'audio !
+          const offsetInSeg = Math.max(0, curTime - seg.startSec);
+          if (offsetInSeg > 0.4) {
+            audio.currentTime = offsetInSeg;
+          }
           audioElRef.current = audio;
           audio.play().catch(() => {});
         }
       } finally {
         isSwitchingSegRef.current = false;
       }
-    }, 250);
+    }, 100);
 
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -547,7 +586,7 @@ export function VideoWorkspaceModal({
         60,
         parseTimestampToSeconds(video.durationLabel || "4:00")
       );
-      const chunkLen = 180; // 3 minutes par chapitre → zéro timeout, zéro JSON tronqué
+      const chunkLen = 120; // 2 minutes par chapitre pour une précision au dixième de seconde sur les pauses/silences
       const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
 
       let allSegments: DubSegment[] = [];
@@ -613,23 +652,32 @@ export function VideoWorkspaceModal({
       playedSegsRef.current.clear();
       lastTimeRef.current = 0;
 
-      // Pré-génération INTÉGRALE (100 % des pistes audio HD, 1 par 1 avec espacement doux)
-      // pour garantir ZERO silence, ZERO coupure et ZERO limite RPM pendant toute la lecture !
+      // Étape 2 : Pré-génération INTÉGRALE (100 % des pistes audio HD)
+      // Étape 3 : Alignement temporel exact (mesure de durée réelle + calibration playbackRate sur chaque réplique)
       const preloadCount = allSegments.length;
       let readyCount = 0;
       let okAudioCount = 0;
+      calibratedRateRef.current.clear();
+
       for (let i = 0; i < preloadCount; i++) {
         if (dubAbortRef.current) return;
         const url = await getSegmentAudioUrl(i, allSegments, finalProfile);
         readyCount += 1;
-        if (url) okAudioCount += 1;
+        if (url) {
+          okAudioCount += 1;
+          const realDur = await measureAudioDuration(url);
+          if (realDur) {
+            const winSec = Math.max(1.5, allSegments[i].endSec - allSegments[i].startSec);
+            const exactRate = Math.min(1.32, Math.max(0.88, realDur / winSec));
+            calibratedRateRef.current.set(i, exactRate);
+          }
+        }
         setDubProgress(45 + Math.round((readyCount / preloadCount) * 54));
         setDubStatusText(
           `${t.dubPreparingTitle} · ${readyCount}/${preloadCount} (${activeLang.toUpperCase()})`
         );
-        // Pause douce entre les synthèses pour respecter le quota Gemini TTS sans erreur 429
         if (i + 1 < preloadCount && !dubAbortRef.current) {
-          await new Promise((r) => setTimeout(r, 1200));
+          await new Promise((r) => setTimeout(r, 350));
         }
       }
 

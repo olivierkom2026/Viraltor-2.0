@@ -51,7 +51,11 @@ function fmtSec(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-function sanitizeSegments(
+/**
+ * Nettoie et trie les répliques en PRÉSERVANT les vrais silences/pauses entre les prises de parole
+ * (ne comble JAMAIS un silence si le présentateur ne parle pas !).
+ */
+function sanitizeSpeechAlignedSegments(
   raw: Partial<DubSegment>[],
   chunkStartSec: number,
   chunkEndSec: number,
@@ -63,13 +67,14 @@ function sanitizeSegments(
       : profile.ageGroup;
 
   const sorted = raw
-    .filter((s) => typeof s.text === "string" && s.text.trim().length > 4)
-    .sort((a, b) => Number(a.startSec ?? 0) - Number(b.startSec ?? 0));
+    .filter(
+      (s) =>
+        typeof s.startSec === "number" &&
+        typeof s.text === "string" &&
+        s.text.trim().length > 2
+    )
+    .sort((a, b) => (a.startSec as number) - (b.startSec as number));
 
-  if (sorted.length === 0) return [];
-
-  const totalWindow = Math.max(15, chunkEndSec - chunkStartSec);
-  const step = Math.round(totalWindow / sorted.length);
   const out: DubSegment[] = [];
   let prevNorm = "";
 
@@ -80,26 +85,30 @@ function sanitizeSegments(
     if (norm === prevNorm) continue;
     prevNorm = norm;
 
-    const fallbackStart = chunkStartSec + i * step;
-    const rawStart =
-      typeof s.startSec === "number" && s.startSec >= chunkStartSec && s.startSec < chunkEndSec
-        ? Math.round(s.startSec)
-        : fallbackStart;
-
     const minStart = out.length > 0 ? out[out.length - 1].endSec : chunkStartSec;
+    const rawStart = Math.round((s.startSec as number) * 10) / 10;
     const start = Math.max(minStart, rawStart);
-    if (start >= chunkEndSec) break;
+    if (start >= chunkEndSec - 0.5) break;
 
-    const isLast = i === sorted.length - 1;
-    const fallbackEnd = isLast ? chunkEndSec : Math.min(chunkEndSec, start + step);
-    const rawEnd =
-      typeof s.endSec === "number" && s.endSec > start + 5 && s.endSec <= chunkEndSec
-        ? Math.round(s.endSec)
-        : fallbackEnd;
+    const nextStart =
+      i + 1 < sorted.length && typeof sorted[i + 1]?.startSec === "number"
+        ? Math.round((sorted[i + 1].startSec as number) * 10) / 10
+        : undefined;
+
+    let end =
+      typeof s.endSec === "number" && s.endSec > start + 1
+        ? Math.round(s.endSec * 10) / 10
+        : Math.min(chunkEndSec, start + 9);
+
+    if (nextStart !== undefined && end > nextStart && nextStart > start + 1.2) {
+      end = nextStart;
+    }
+    if (end > chunkEndSec) end = chunkEndSec;
+    if (end <= start + 1) continue;
 
     out.push({
       startSec: start,
-      endSec: isLast ? chunkEndSec : Math.max(start + 10, rawEnd),
+      endSec: end,
       text,
       gender: s.gender === "female" || s.gender === "male" ? s.gender : profile.primaryGender,
       ageGroup: validAge(s.ageGroup),
@@ -111,10 +120,10 @@ function sanitizeSegments(
 
 /**
  * POST /api/dubbing/script
- * Pipeline Studio par chapitres de 3 minutes découpés en 4 blocs fluides de ~45 secondes :
- * - 4x moins d'appels TTS (zéro coupure, narration continue naturelle, zéro limite RPM)
- * - Retry automatique si Gemini répond de façon transitoire
- * - Couverture garantie de chunkStartSec à chunkEndSec sans chevauchement ni répétition.
+ * Analyse ultra-précise des prises de parole ET des silences par tranche de 2 minutes :
+ * - Respecte exactement quand la personne commence à parler (startSec) et s'arrête (endSec)
+ * - Laisse des trous silencieux réels lors des pauses, intros musicales ou transitions
+ * - Calibre le nombre de mots exactement à la durée de chaque prise de parole (2,4 mots/sec).
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
@@ -140,14 +149,12 @@ export async function POST(request: NextRequest) {
   const chunkStartSec = Math.max(0, Math.round(body.chunkStartSec ?? 0));
   const chunkEndSec = Math.min(
     totalDurationSec,
-    Math.max(chunkStartSec + 30, Math.round(body.chunkEndSec ?? Math.min(totalDurationSec, 180)))
+    Math.max(chunkStartSec + 20, Math.round(body.chunkEndSec ?? Math.min(totalDurationSec, 120)))
   );
-  const chunkDur = chunkEndSec - chunkStartSec;
-  const targetBlocks = Math.max(2, Math.min(4, Math.round(chunkDur / 45)));
   const isFirstChunk = chunkStartSec === 0 && !body.speakerProfile;
 
-  const system = `Tu es le directeur de doublage studio IA de Viraltor.
-Écoute attentivement cette vidéo YouTube sur le passage exact de ${fmtSec(chunkStartSec)} (${chunkStartSec}s) à ${fmtSec(chunkEndSec)} (${chunkEndSec}s).
+  const system = `Tu es un ingénieur de synchronisation et doublage cinéma pour Viraltor.
+Écoute AVEC PRÉCISION l'audio de cette vidéo YouTube uniquement entre ${fmtSec(chunkStartSec)} (${chunkStartSec}s) et ${fmtSec(chunkEndSec)} (${chunkEndSec}s).
 ${
   isFirstChunk
     ? `1. Identifie "speakerProfile" :
@@ -158,17 +165,17 @@ ${
    - "pace": "calm" | "normal" | "energetic"`
     : ""
 }
-Génère EXACTEMENT ${targetBlocks} blocs chronologiques contigus SANS CHEVAUCHEMENT couvrant de ${chunkStartSec}s à ${chunkEndSec}s (~${Math.round(
-    chunkDur / targetBlocks
-  )} secondes par bloc) en ${langName} parlé 100 % naturel et fluide.
-Règles strictes :
-- Chaque bloc traduit fidèlement les paroles de son créneau horaire (environ 80 à 105 mots pour un bloc de 45 secondes).
-- ZÉRO répétition d'une phrase ou d'une idée entre les blocs.
-- Aucun markdown, aucun guillemet superflu.
+2. Génère "segments" : les VRAIES prises de parole de la personne entre ${chunkStartSec}s et ${chunkEndSec}s (8 à 14 répliques courtes de 6 à 13 secondes chacune) traduites en ${langName} parlé 100 % naturel.
+RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
+- "startSec" = la seconde EXACTE où la personne commence sa phrase dans la vidéo originale (au dixième près, ex. 3.5).
+- "endSec" = la seconde EXACTE où la personne s'arrête de parler ou fait une pause (ex. 11.2).
+- S'il y a une intro musicale, une transition ou un silence dans la vidéo originale, NE METS AUCUN SEGMENT pendant ce silence : laisse un trou réel entre endSec du segment N et startSec du segment N+1 !
+- Calibre STRICTEMENT la longueur de chaque texte à la durée (endSec - startSec) : environ 2,3 mots par seconde (ex. 8 secondes = ~18 mots max) pour que la voix doublée démarre ET s'arrête pile en même temps que l'orateur.
+- ZÉRO répétition d'une phrase entre deux segments.
 Réponds STRICTEMENT en JSON valide :
 {"speakerProfile":{"primaryGender":"male","ageGroup":"adult","multiSpeaker":false,"tone":"warm","pace":"normal"},"segments":[{"startSec":${chunkStartSec},"endSec":${Math.min(
     chunkEndSec,
-    chunkStartSec + 45
+    chunkStartSec + 9
   )},"gender":"male","ageGroup":"adult","text":"..."}]}`;
 
   const validAge = (v?: string): AgeGroup =>
@@ -182,16 +189,15 @@ Réponds STRICTEMENT en JSON valide :
     pace: "normal",
   };
 
-  // Jusqu'à 2 tentatives automatiques pour éliminer tout 502 transitoire sur les chapitres suivants
   for (let attempt = 0; attempt < 2; attempt++) {
     const ai = await callViraltorAI({
       system,
-      prompt: `Double en ${langName} le passage exact ${fmtSec(chunkStartSec)} à ${fmtSec(
-        chunkEndSec
-      )} de la vidéo "${body.title || ""}".`,
+      prompt: `Synchronise et traduis en ${langName} les vraies prises de parole (avec leurs pauses/silences exacts) entre ${fmtSec(
+        chunkStartSec
+      )} et ${fmtSec(chunkEndSec)} de "${body.title || ""}".`,
       youtubeUrl,
       jsonMode: true,
-      temperature: 0.2,
+      temperature: 0.15,
       maxTokens: 3200,
       timeoutMs: 45000,
     });
@@ -215,7 +221,7 @@ Réponds STRICTEMENT en JSON valide :
                 : "normal",
           };
         }
-        const segments = sanitizeSegments(
+        const segments = sanitizeSpeechAlignedSegments(
           parsed.segments ?? [],
           chunkStartSec,
           chunkEndSec,
