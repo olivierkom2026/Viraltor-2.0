@@ -191,6 +191,12 @@ export function VideoWorkspaceModal({
   const [dubActive, setDubActive] = useState(false);
   const [dubLoading, setDubLoading] = useState(false);
   const [dubPreparingMore, setDubPreparingMore] = useState(false);
+  // Ducking : volume de l'original sous la voix doublée (0-100) + volume de la voix
+  const [origVolume, setOrigVolume] = useState(12);
+  const [dubVolume, setDubVolume] = useState(100);
+  const origVolumeRef = useRef(12);
+  const dubVolumeRef = useRef(100);
+  const prevVolumeRef = useRef<number | null>(null);
   const [dubProgress, setDubProgress] = useState(0);
   const [dubStatusText, setDubStatusText] = useState("");
   const [dubError, setDubError] = useState<string | null>(null);
@@ -251,6 +257,45 @@ export function VideoWorkspaceModal({
   }, [dubLang]);
 
   useEffect(() => {
+    origVolumeRef.current = origVolume;
+    if (dubActiveRef.current) applyDucking();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [origVolume]);
+
+  useEffect(() => {
+    dubVolumeRef.current = dubVolume;
+    if (audioElRef.current) audioElRef.current.volume = dubVolume / 100;
+  }, [dubVolume]);
+
+  /** Baisse l'audio original sous la voix doublée (ducking) au lieu de le couper. */
+  function applyDucking() {
+    const player = ytPlayerRef.current;
+    if (!player) return;
+    try {
+      const v = origVolumeRef.current;
+      if (v <= 0) {
+        player.mute();
+      } else {
+        player.unMute();
+        player.setVolume?.(v);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function restoreOriginalVolume() {
+    const player = ytPlayerRef.current;
+    if (!player) return;
+    try {
+      player.unMute();
+      player.setVolume?.(prevVolumeRef.current ?? 100);
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
     setActiveLang(targetLang);
   }, [targetLang]);
 
@@ -305,15 +350,18 @@ export function VideoWorkspaceModal({
           autoplay: 1,
           rel: 0,
           modestbranding: 1,
-          cc_load_policy: 1,
+          cc_load_policy: 0,
           cc_lang_pref: targetLang,
           hl: targetLang,
         },
         events: {
           onReady: (e: { target: YTPlayerInstance }) => {
-            if (dubActiveRef.current) {
-              e.target.mute();
+            try {
+              e.target.unloadModule?.("captions");
+            } catch {
+              // ignore
             }
+            if (dubActiveRef.current) applyDucking();
           },
         },
       });
@@ -384,13 +432,7 @@ export function VideoWorkspaceModal({
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-    if (unmuteOriginal) {
-      try {
-        ytPlayerRef.current?.unMute();
-      } catch {
-        // ignore
-      }
-    }
+    if (unmuteOriginal) restoreOriginalVolume();
   }
 
   useEffect(() => {
@@ -457,11 +499,7 @@ export function VideoWorkspaceModal({
   useEffect(() => {
     if (!dubActive || dubSegments.length === 0) return;
 
-    try {
-      ytPlayerRef.current?.mute();
-    } catch {
-      // ignore
-    }
+    applyDucking();
 
     const interval = setInterval(async () => {
       const player = ytPlayerRef.current;
@@ -476,9 +514,14 @@ export function VideoWorkspaceModal({
         return;
       }
 
+      // Ducking maintenu : original baissé sous la voix, jamais coupé sauf curseur à 0
       try {
-        if (typeof player.isMuted === "function" && !player.isMuted()) {
-          player.mute();
+        const v = origVolumeRef.current;
+        if (v <= 0) {
+          if (typeof player.isMuted === "function" && !player.isMuted()) player.mute();
+        } else {
+          if (typeof player.isMuted === "function" && player.isMuted()) player.unMute();
+          player.setVolume?.(v);
         }
       } catch {
         // ignore
@@ -516,7 +559,12 @@ export function VideoWorkspaceModal({
       // Arrêt STRICT dès que la personne dans la vidéo a fini sa réplique (respect exact des silences !)
       if (currentSegIdxRef.current >= 0) {
         const activeSeg = dubSegments[currentSegIdxRef.current];
-        if (activeSeg && curTime >= activeSeg.endSec + 0.15) {
+        const nextSeg = dubSegments[currentSegIdxRef.current + 1];
+        const spillUntil = Math.min(
+          activeSeg ? activeSeg.endSec + 1.2 : 0,
+          nextSeg ? nextSeg.startSec - 0.05 : Number.POSITIVE_INFINITY
+        );
+        if (activeSeg && curTime >= Math.max(activeSeg.endSec + 0.15, spillUntil)) {
           if (audioElRef.current && !audioElRef.current.paused) {
             audioElRef.current.pause();
             audioElRef.current = null;
@@ -556,6 +604,7 @@ export function VideoWorkspaceModal({
 
         if (audioUrl) {
           const audio = new Audio(audioUrl);
+          audio.volume = dubVolumeRef.current / 100;
           const preCalibrated = calibratedRateRef.current.get(`${dubLang}:${idx}`);
           if (preCalibrated) {
             audio.playbackRate = preCalibrated;
@@ -564,7 +613,7 @@ export function VideoWorkspaceModal({
             audio.onloadedmetadata = () => {
               if (audio.duration && Number.isFinite(audio.duration)) {
                 const ratio = audio.duration / windowSec;
-                audio.playbackRate = Math.min(1.32, Math.max(0.88, ratio));
+                audio.playbackRate = Math.min(1.12, Math.max(0.92, ratio));
               }
             };
           }
@@ -609,6 +658,7 @@ export function VideoWorkspaceModal({
 
     let startPos = 0;
     try {
+      prevVolumeRef.current = ytPlayerRef.current?.getVolume?.() ?? 100;
       startPos = ytPlayerRef.current?.getCurrentTime() ?? 0;
       ytPlayerRef.current?.pauseVideo();
     } catch {
@@ -673,7 +723,12 @@ export function VideoWorkspaceModal({
       playedSegsRef.current.clear();
       lastTimeRef.current = startPos;
       try {
-        ytPlayerRef.current?.mute();
+        ytPlayerRef.current?.unloadModule?.("captions");
+      } catch {
+        // ignore
+      }
+      applyDucking();
+      try {
         if (startPos > 1) ytPlayerRef.current?.seekTo(startPos, true);
         ytPlayerRef.current?.playVideo();
       } catch {
@@ -800,11 +855,7 @@ export function VideoWorkspaceModal({
     } catch (e) {
       if (alive() && !activated) {
         setDubError(e instanceof Error ? e.message : t.dubErrorMsg);
-        try {
-          ytPlayerRef.current?.unMute();
-        } catch {
-          // ignore
-        }
+        restoreOriginalVolume();
       }
     } finally {
       if (alive() && !activated) setDubLoading(false);
@@ -1412,6 +1463,35 @@ export function VideoWorkspaceModal({
                       </>
                     )}
                   </button>
+
+                  {(dubActive || dubLoading) && (
+                    <div className="mt-3 grid grid-cols-2 gap-3">
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        🔊 Original · {origVolume} %
+                        <input
+                          type="range"
+                          min={0}
+                          max={60}
+                          value={origVolume}
+                          onChange={(e) => setOrigVolume(Number(e.target.value))}
+                          aria-label="Volume de l'audio original sous le doublage"
+                          className="mt-1 w-full accent-[#2563EB]"
+                        />
+                      </label>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        🎧 Doublage · {dubVolume} %
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={dubVolume}
+                          onChange={(e) => setDubVolume(Number(e.target.value))}
+                          aria-label="Volume de la voix doublée"
+                          className="mt-1 w-full accent-emerald-500"
+                        />
+                      </label>
+                    </div>
+                  )}
 
                   {dubError && (
                     <p className="mt-2 text-[11px] font-medium text-red-500">{dubError}</p>
