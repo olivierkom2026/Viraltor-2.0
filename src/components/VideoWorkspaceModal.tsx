@@ -69,6 +69,9 @@ type YTPlayerInstance = {
   getCurrentTime: () => number;
   getPlayerState: () => number;
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
+  setVolume?: (volume: number) => void;
+  getVolume?: () => number;
+  unloadModule?: (module: string) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   destroy: () => void;
@@ -168,8 +171,15 @@ export function VideoWorkspaceModal({
   onLanguageChange?: (lang: string) => void;
   onClose: () => void;
 }) {
+  // Langue interface / fiche / chat (suit la recherche) — distincte de la langue de doublage
   const [activeLang, setActiveLang] = useState(targetLang);
   const t = getDict(activeLang);
+  // Langue de doublage uniquement : la changer ne touche ni l'interface, ni le lecteur, ni la position
+  const [dubLang, setDubLang] = useState(targetLang);
+  const dubLangRef = useRef(targetLang);
+  const segmentsByLangRef = useRef<
+    Map<string, { segments: DubSegment[]; profile: SpeakerProfile | null }>
+  >(new Map());
   const [activeTab, setActiveTab] = useState<"gemini" | "study">("study");
   const [study, setStudy] = useState<StudyGuide | null>(null);
   const [loadingStudy, setLoadingStudy] = useState(true);
@@ -192,7 +202,7 @@ export function VideoWorkspaceModal({
   const lastTimeRef = useRef<number>(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Map<string, string>>(new Map());
-  const calibratedRateRef = useRef<Map<number, number>>(new Map());
+  const calibratedRateRef = useRef<Map<string, number>>(new Map());
   const inflightAudioRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const dubActiveRef = useRef(false);
   const dubAbortRef = useRef(false);
@@ -233,6 +243,10 @@ export function VideoWorkspaceModal({
   useEffect(() => {
     dubActiveRef.current = dubActive;
   }, [dubActive]);
+
+  useEffect(() => {
+    dubLangRef.current = dubLang;
+  }, [dubLang]);
 
   useEffect(() => {
     setActiveLang(targetLang);
@@ -290,8 +304,8 @@ export function VideoWorkspaceModal({
           rel: 0,
           modestbranding: 1,
           cc_load_policy: 1,
-          cc_lang_pref: activeLang,
-          hl: activeLang,
+          cc_lang_pref: targetLang,
+          hl: targetLang,
         },
         events: {
           onReady: (e: { target: YTPlayerInstance }) => {
@@ -327,7 +341,8 @@ export function VideoWorkspaceModal({
       }
       ytPlayerRef.current = null;
     };
-  }, [video.videoId, activeLang]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [video.videoId]);
 
   function seekToSecond(sec: number) {
     try {
@@ -356,7 +371,6 @@ export function VideoWorkspaceModal({
     setCurrentCaption("");
     currentSegIdxRef.current = -1;
     playedSegsRef.current.clear();
-    calibratedRateRef.current.clear();
     isSwitchingSegRef.current = false;
     lastTimeRef.current = 0;
     if (audioElRef.current) {
@@ -384,17 +398,18 @@ export function VideoWorkspaceModal({
       cacheMap.clear();
       inflightMap.clear();
     };
-  }, [video.videoId, activeLang]);
+  }, [video.videoId]);
 
   // Génère / met en cache la voix studio HD Gemini TTS (homme/femme + ton + rythme)
   function getSegmentAudioUrl(
     segIndex: number,
     segments: DubSegment[],
-    profile: SpeakerProfile | null
+    profile: SpeakerProfile | null,
+    lang: string = dubLangRef.current
   ): Promise<string | null> {
     const seg = segments[segIndex];
     if (!seg) return Promise.resolve(null);
-    const key = `${video.videoId}:${activeLang}:${segIndex}`;
+    const key = `${video.videoId}:${lang}:${segIndex}`;
     const cached = audioCacheRef.current.get(key);
     if (cached) return Promise.resolve(cached);
 
@@ -412,7 +427,7 @@ export function VideoWorkspaceModal({
             ageGroup: seg.ageGroup || profile?.ageGroup || "adult",
             tone: seg.tone || profile?.tone || "warm and natural",
             pace: profile?.pace || "normal",
-            targetLang: activeLang,
+            targetLang: lang,
           }),
         });
         if (!res.ok) return null;
@@ -528,12 +543,12 @@ export function VideoWorkspaceModal({
           audioElRef.current = null;
         }
 
-        const audioUrl = await getSegmentAudioUrl(idx, dubSegments, speakerProfile);
+        const audioUrl = await getSegmentAudioUrl(idx, dubSegments, speakerProfile, dubLang);
         if (!dubActiveRef.current || currentSegIdxRef.current !== idx) return;
 
         if (audioUrl) {
           const audio = new Audio(audioUrl);
-          const preCalibrated = calibratedRateRef.current.get(idx);
+          const preCalibrated = calibratedRateRef.current.get(`${dubLang}:${idx}`);
           if (preCalibrated) {
             audio.playbackRate = preCalibrated;
           } else {
@@ -560,7 +575,7 @@ export function VideoWorkspaceModal({
 
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dubActive, dubSegments, speakerProfile, activeLang, video.videoId]);
+  }, [dubActive, dubSegments, speakerProfile, dubLang, video.videoId]);
 
   /** Lance le Studio de préparation du doublage COMPLET par chapitres de 3 min (fonctionne sur 5 min, 28 min ou 1 h !) */
   async function toggleSynchronizedDubbing() {
@@ -569,11 +584,12 @@ export function VideoWorkspaceModal({
       return;
     }
 
+    const lang = dubLang;
     dubAbortRef.current = false;
     setDubLoading(true);
     setDubError(null);
     setDubProgress(2);
-    setDubStatusText(`${t.dubPreparingTitle} (${activeLang.toUpperCase()})…`);
+    setDubStatusText(`${t.dubPreparingTitle} (${lang.toUpperCase()})…`);
 
     try {
       ytPlayerRef.current?.pauseVideo();
@@ -599,7 +615,7 @@ export function VideoWorkspaceModal({
 
         setDubProgress(Math.max(4, Math.round((c / totalChunks) * 58)));
         setDubStatusText(
-          `${t.dubPreparingTitle} · ${c + 1}/${totalChunks} (${activeLang.toUpperCase()})`
+          `${t.dubPreparingTitle} · ${c + 1}/${totalChunks} (${lang.toUpperCase()})`
         );
 
         const res = await fetch("/api/dubbing/script", {
@@ -609,7 +625,7 @@ export function VideoWorkspaceModal({
             videoId: video.videoId,
             title: video.originalTitle,
             durationLabel: video.durationLabel,
-            targetLang: activeLang,
+            targetLang: lang,
             chunkStartSec: start,
             chunkEndSec: end,
             speakerProfile: detectedProfile ?? undefined,
@@ -657,11 +673,9 @@ export function VideoWorkspaceModal({
       const preloadCount = allSegments.length;
       let readyCount = 0;
       let okAudioCount = 0;
-      calibratedRateRef.current.clear();
-
       for (let i = 0; i < preloadCount; i++) {
         if (dubAbortRef.current) return;
-        const url = await getSegmentAudioUrl(i, allSegments, finalProfile);
+        const url = await getSegmentAudioUrl(i, allSegments, finalProfile, lang);
         readyCount += 1;
         if (url) {
           okAudioCount += 1;
@@ -669,12 +683,12 @@ export function VideoWorkspaceModal({
           if (realDur) {
             const winSec = Math.max(1.5, allSegments[i].endSec - allSegments[i].startSec);
             const exactRate = Math.min(1.32, Math.max(0.88, realDur / winSec));
-            calibratedRateRef.current.set(i, exactRate);
+            calibratedRateRef.current.set(`${lang}:${i}`, exactRate);
           }
         }
         setDubProgress(45 + Math.round((readyCount / preloadCount) * 54));
         setDubStatusText(
-          `${t.dubPreparingTitle} · ${readyCount}/${preloadCount} (${activeLang.toUpperCase()})`
+          `${t.dubPreparingTitle} · ${readyCount}/${preloadCount} (${lang.toUpperCase()})`
         );
         if (i + 1 < preloadCount && !dubAbortRef.current) {
           await new Promise((r) => setTimeout(r, 350));
@@ -763,12 +777,26 @@ export function VideoWorkspaceModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  function handleSwitchLang(next: string) {
+  /**
+   * Change UNIQUEMENT la langue de doublage.
+   * Ne touche ni à la langue d'interface/recherche, ni au lecteur YouTube,
+   * ni à la position de lecture. Le cache audio et les segments de chaque
+   * langue sont conservés pour une reprise instantanée au retour.
+   */
+  function handleSwitchDubLang(next: string) {
+    if (next === dubLang) return;
+    if (dubSegments.length > 0) {
+      segmentsByLangRef.current.set(dubLang, {
+        segments: dubSegments,
+        profile: speakerProfile,
+      });
+    }
     stopDubbing(true);
-    setDubSegments([]);
-    setSpeakerProfile(null);
-    setActiveLang(next);
-    onLanguageChange?.(next);
+    setDubLang(next);
+    const cached = segmentsByLangRef.current.get(next);
+    setDubSegments(cached?.segments ?? []);
+    setSpeakerProfile(cached?.profile ?? null);
+    setDubError(null);
   }
 
   function toggleAudioSummary() {
@@ -930,7 +958,7 @@ export function VideoWorkspaceModal({
               </span>
               {dubActive && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                  <VolumeX className="h-3 w-3" /> Doublage {activeLang.toUpperCase()}
+                  <VolumeX className="h-3 w-3" /> Doublage {dubLang.toUpperCase()}
                   {speakerProfile
                     ? ` · ${speakerProfile.primaryGender === "female" ? "Voix Femme" : "Voix Homme"}`
                     : ""}
@@ -954,8 +982,8 @@ export function VideoWorkspaceModal({
             <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#0EA5E9]/40 bg-[#0EA5E9]/10 px-2.5 py-1.5 text-xs font-bold text-[#0284C7] dark:text-[#38BDF8]">
               <Languages className="h-3.5 w-3.5" />
               <select
-                value={activeLang}
-                onChange={(e) => handleSwitchLang(e.target.value)}
+                value={dubLang}
+                onChange={(e) => handleSwitchDubLang(e.target.value)}
                 aria-label="Langue de doublage"
                 className="cursor-pointer bg-transparent font-bold text-slate-900 focus:outline-none dark:text-white"
               >
@@ -1013,7 +1041,7 @@ export function VideoWorkspaceModal({
                     <Headphones className="h-6 w-6 animate-pulse" />
                   </div>
                   <p className="mt-3 font-display text-sm font-extrabold text-white">
-                    {t.dubPreparingTitle} ({activeLang.toUpperCase()})
+                    {t.dubPreparingTitle} ({dubLang.toUpperCase()})
                   </p>
                   <p className="mt-1 max-w-sm text-xs text-slate-300">
                     {dubStatusText}
@@ -1043,7 +1071,7 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  {t.dubActiveBanner} ({activeLang.toUpperCase()})
+                  {t.dubActiveBanner} ({dubLang.toUpperCase()})
                 </p>
                 <p className="mt-1 text-xs font-medium leading-relaxed text-slate-800 dark:text-slate-100">
                   {currentCaption || "…"}
@@ -1254,7 +1282,7 @@ export function VideoWorkspaceModal({
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold uppercase tracking-wider text-[#2563EB] dark:text-[#38BDF8]">
                       <Headphones className="h-4 w-4" />
-                      {t.audioTitle} ({activeLang.toUpperCase()})
+                      {t.audioTitle} ({dubLang.toUpperCase()})
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
                       <Crown className="h-2.5 w-2.5" /> PRO
@@ -1287,7 +1315,7 @@ export function VideoWorkspaceModal({
                     ) : (
                       <>
                         <Headphones className="h-4 w-4" />
-                        {t.dubActivateBtn} {activeLang.toUpperCase()}
+                        {t.dubActivateBtn} {dubLang.toUpperCase()}
                       </>
                     )}
                   </button>
