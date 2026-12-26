@@ -52,7 +52,35 @@ type DubSegment = {
   gender: "male" | "female";
   ageGroup?: AgeGroup;
   tone?: string;
+  /** Intervenant stable sur toute la vidéo ("S1", "S2", …) — diarisation. */
+  speakerId?: string;
+  pace?: "calm" | "normal" | "energetic";
 };
+
+type DubSpeaker = {
+  id: string;
+  gender: "male" | "female";
+  ageGroup: AgeGroup;
+  tone: string;
+  pace: "calm" | "normal" | "energetic";
+  role?: string;
+};
+
+/** Rang de l'intervenant parmi ceux du même sexe/âge → voix distincte et stable. */
+function voiceVariantForSegment(
+  seg: DubSegment,
+  speakers: DubSpeaker[] | undefined
+): number {
+  if (!seg.speakerId || !speakers || speakers.length === 0) return 0;
+  const me = speakers.find((sp) => sp.id === seg.speakerId);
+  if (!me) return 0;
+  let variant = 0;
+  for (const sp of speakers) {
+    if (sp.id === me.id) return variant;
+    if (sp.gender === me.gender && sp.ageGroup === me.ageGroup) variant += 1;
+  }
+  return variant;
+}
 
 type SpeakerProfile = {
   primaryGender: "male" | "female";
@@ -60,6 +88,7 @@ type SpeakerProfile = {
   multiSpeaker: boolean;
   tone: string;
   pace: "calm" | "normal" | "energetic";
+  speakers?: DubSpeaker[];
 };
 
 type YTPlayerInstance = {
@@ -455,7 +484,8 @@ export function VideoWorkspaceModal({
   ): Promise<string | null> {
     const seg = segments[segIndex];
     if (!seg) return Promise.resolve(null);
-    const key = `${video.videoId}:${lang}:${segIndex}`;
+    const voiceVariant = voiceVariantForSegment(seg, profile?.speakers);
+    const key = `${video.videoId}:${lang}:${segIndex}:${seg.speakerId ?? "S1"}:${voiceVariant}`;
     const cached = audioCacheRef.current.get(key);
     if (cached) return Promise.resolve(cached);
 
@@ -472,7 +502,9 @@ export function VideoWorkspaceModal({
             gender: seg.gender || profile?.primaryGender || "male",
             ageGroup: seg.ageGroup || profile?.ageGroup || "adult",
             tone: seg.tone || profile?.tone || "warm and natural",
-            pace: profile?.pace || "normal",
+            pace: seg.pace || profile?.pace || "normal",
+            speakerId: seg.speakerId,
+            voiceVariant,
             durationSec: Math.max(1.5, seg.endSec - seg.startSec),
             targetLang: lang,
           }),
@@ -711,8 +743,14 @@ export function VideoWorkspaceModal({
         allSegments.findIndex((seg) => seg.endSec > startPos)
       );
       const needed = Math.min(firstIdx + 3, allSegments.length - 1);
-      const readyThrough = (i: number) =>
-        audioCacheRef.current.has(`${video.videoId}:${lang}:${i}`);
+      const readyThrough = (i: number) => {
+        const seg = allSegments[i];
+        if (!seg) return false;
+        const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
+        return audioCacheRef.current.has(
+          `${video.videoId}:${lang}:${i}:${seg.speakerId ?? "S1"}:${variant}`
+        );
+      };
       const enough =
         allSegments.length > 0 &&
         (readyThrough(firstIdx) && (needed <= firstIdx || readyThrough(needed) || readyCount >= 4));
@@ -804,6 +842,7 @@ export function VideoWorkspaceModal({
             chunkStartSec: start,
             chunkEndSec: end,
             speakerProfile: detectedProfile ?? undefined,
+            speakers: detectedProfile?.speakers ?? undefined,
           }),
         });
         if (!alive()) return;
@@ -811,10 +850,16 @@ export function VideoWorkspaceModal({
           const json = (await res.json()) as {
             segments?: DubSegment[];
             speakerProfile?: SpeakerProfile;
+            speakers?: DubSpeaker[];
           };
-          if (!detectedProfile && json.speakerProfile) {
-            detectedProfile = json.speakerProfile;
-            setSpeakerProfile(json.speakerProfile);
+          if (json.speakerProfile) {
+            // Le registre des intervenants grandit au fil des tranches :
+            // on garde toujours la version la plus récente (voix stables).
+            detectedProfile = {
+              ...json.speakerProfile,
+              speakers: json.speakers ?? json.speakerProfile.speakers,
+            };
+            setSpeakerProfile(detectedProfile);
           }
           if (Array.isArray(json.segments) && json.segments.length > 0) {
             const fromIdx = allSegments.length;
@@ -1100,7 +1145,9 @@ export function VideoWorkspaceModal({
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
                   <VolumeX className="h-3 w-3" /> Doublage {dubLang.toUpperCase()}
                   {speakerProfile
-                    ? ` · ${speakerProfile.primaryGender === "female" ? "Voix Femme" : "Voix Homme"}`
+                    ? speakerProfile.speakers && speakerProfile.speakers.length > 1
+                      ? ` · ${speakerProfile.speakers.length} voix`
+                      : ` · ${speakerProfile.primaryGender === "female" ? "Voix Femme" : "Voix Homme"}`
                     : ""}
                 </span>
               )}

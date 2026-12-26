@@ -69,6 +69,11 @@ type VoiceDirection = {
   pace?: "calm" | "normal" | "energetic";
   durationSec?: number;
   lang: string;
+  gender?: string;
+  ageGroup?: string;
+  /** Rang de l'intervenant parmi ceux du même sexe/âge (0, 1, 2…) :
+   *  deux personnes semblables reçoivent des voix différentes et stables. */
+  voiceVariant?: number;
 };
 
 /**
@@ -88,8 +93,18 @@ function buildGeminiPrompt(text: string, dir: VoiceDirection): string {
     dir.durationSec && dir.durationSec > 0
       ? ` Aim to finish in about ${Math.round(dir.durationSec)} seconds without rushing.`
       : "";
+  const persona =
+    dir.ageGroup === "child"
+      ? "a child"
+      : dir.ageGroup === "senior"
+        ? "an older senior"
+        : dir.ageGroup === "young_adult"
+          ? "a young adult"
+          : "an adult";
+  const genderText = dir.gender === "female" ? "woman" : dir.gender === "male" ? "man" : "person";
   return (
     `You are a professional voice actor dubbing a video into ${langName}. ` +
+    `You voice ONE specific character throughout: ${persona} ${genderText} with a consistent, recognizable voice — never drift toward another character's voice. ` +
     `Speak like a real human: ${toneText} tone, ${paceText}, natural intonation, ` +
     `small breaths at commas, emphasis on the key words, and a slight smile in the voice. ` +
     `Never sound robotic or monotone.${durationText} ` +
@@ -206,27 +221,102 @@ const NEURAL_VOICES: Record<string, NeuralVoiceSet> = {
   },
 };
 
-function pickNeuralVoice(lang: string, gender?: string, ageGroup?: string): string {
+/**
+ * Voix Edge supplémentaires par langue/sexe pour différencier plusieurs
+ * intervenants du même sexe/âge (variante 1, 2…). Quand le catalogue d'une
+ * langue est épuisé, la hauteur (pitch) différencie encore les voix.
+ */
+const NEURAL_VOICE_POOLS: Record<string, { male: string[]; female: string[] }> = {
+  fr: {
+    male: ["fr-FR-HenriNeural", "fr-FR-RemyMultilingualNeural", "fr-FR-JeromeNeural", "fr-FR-MauriceNeural", "fr-FR-YvesNeural"],
+    female: ["fr-FR-DeniseNeural", "fr-FR-VivienneMultilingualNeural", "fr-FR-EloiseNeural", "fr-FR-JacquelineNeural", "fr-FR-JosephineNeural"],
+  },
+  en: {
+    male: ["en-US-AndrewMultilingualNeural", "en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-US-EricNeural", "en-US-GuyNeural"],
+    female: ["en-US-AvaMultilingualNeural", "en-US-EmmaMultilingualNeural", "en-US-JennyNeural", "en-US-AriaNeural", "en-US-MichelleNeural"],
+  },
+  es: {
+    male: ["es-ES-AlvaroNeural", "es-MX-JorgeNeural", "es-ES-ArnauNeural", "es-MX-CecilioNeural"],
+    female: ["es-ES-ElviraNeural", "es-MX-DaliaNeural", "es-ES-AbrilNeural", "es-MX-CandelaNeural"],
+  },
+  pt: {
+    male: ["pt-BR-AntonioNeural", "pt-BR-FabioNeural", "pt-BR-DonatoNeural", "pt-BR-HumbertoNeural"],
+    female: ["pt-BR-FranciscaNeural", "pt-BR-ThalitaMultilingualNeural", "pt-BR-BrendaNeural", "pt-BR-ElzaNeural"],
+  },
+  de: {
+    male: ["de-DE-ConradNeural", "de-DE-FlorianMultilingualNeural", "de-DE-BerndNeural", "de-DE-ChristophNeural"],
+    female: ["de-DE-KatjaNeural", "de-DE-SeraphinaMultilingualNeural", "de-DE-AmalaNeural", "de-DE-ElkeNeural"],
+  },
+  it: {
+    male: ["it-IT-DiegoNeural", "it-IT-GiuseppeMultilingualNeural", "it-IT-BenignoNeural", "it-IT-CalimeroNeural"],
+    female: ["it-IT-ElsaNeural", "it-IT-IsabellaNeural", "it-IT-FabiolaNeural", "it-IT-ImeldaNeural"],
+  },
+  zh: {
+    male: ["zh-CN-YunxiNeural", "zh-CN-YunjianNeural", "zh-CN-YunyangNeural", "zh-CN-YunyeNeural"],
+    female: ["zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural", "zh-CN-XiaohanNeural", "zh-CN-XiaomengNeural"],
+  },
+};
+
+function pickNeuralVoice(
+  lang: string,
+  gender?: string,
+  ageGroup?: string,
+  voiceVariant = 0
+): string {
   const set = NEURAL_VOICES[lang] ?? NEURAL_VOICES.fr;
-  if (gender === "female") {
-    if (ageGroup === "child") return set.femaleChild;
-    if (ageGroup === "young_adult") return set.femaleYoung;
-    return set.femaleAdult;
-  }
-  if (ageGroup === "child") return set.maleChild;
-  if (ageGroup === "young_adult") return set.maleYoung;
-  return set.maleAdult;
+  const base =
+    gender === "female"
+      ? ageGroup === "child"
+        ? set.femaleChild
+        : ageGroup === "young_adult"
+          ? set.femaleYoung
+          : set.femaleAdult
+      : ageGroup === "child"
+        ? set.maleChild
+        : ageGroup === "young_adult"
+          ? set.maleYoung
+          : set.maleAdult;
+  if (voiceVariant <= 0) return base;
+  const pool = NEURAL_VOICE_POOLS[lang]?.[gender === "female" ? "female" : "male"];
+  if (!pool || pool.length === 0) return base;
+  // Variante stable : on tourne dans le catalogue sans retomber sur la voix de base
+  const candidates = pool.filter((v) => v !== base);
+  if (candidates.length === 0) return base;
+  return candidates[(voiceVariant - 1) % candidates.length];
 }
 
-function pickGeminiVoice(gender?: string, ageGroup?: string, pace?: string): string {
-  if (gender === "female") {
-    if (ageGroup === "child") return "Leda";
-    if (ageGroup === "senior") return "Kore";
-    return pace === "energetic" || ageGroup === "young_adult" ? "Zephyr" : "Aoede";
-  }
-  if (ageGroup === "child") return "Puck";
-  if (ageGroup === "senior") return "Orus";
-  return pace === "energetic" || ageGroup === "young_adult" ? "Puck" : "Charon";
+/**
+ * Catalogues de voix prébuilt Gemini par sexe et maturité. La variante
+ * (rang de l'intervenant parmi ses semblables) fait tourner le catalogue :
+ * deux hommes adultes, ou deux femmes, n'ont plus la même voix, et chacun
+ * garde la sienne du début à la fin de la vidéo.
+ */
+const GEMINI_VOICE_POOLS: Record<string, string[]> = {
+  female_child: ["Leda", "Zephyr", "Aoede"],
+  female_young_adult: ["Zephyr", "Aoede", "Callirhoe", "Autonoe", "Despina"],
+  female_adult: ["Aoede", "Kore", "Callirhoe", "Erinome", "Laomedeia", "Sulafat"],
+  female_senior: ["Kore", "Aoede", "Vindemiatrix", "Sulafat"],
+  male_child: ["Puck", "Zephyr", "Leda"],
+  male_young_adult: ["Puck", "Fenrir", "Umbriel", "Achird", "Sadachbia"],
+  male_adult: ["Charon", "Orus", "Fenrir", "Iapetus", "Algieba", "Schedar"],
+  male_senior: ["Orus", "Charon", "Gacrux", "Algenib"],
+};
+
+function pickGeminiVoice(
+  gender?: string,
+  ageGroup?: string,
+  pace?: string,
+  voiceVariant = 0
+): string {
+  const g = gender === "female" ? "female" : "male";
+  const age =
+    ageGroup === "child" || ageGroup === "young_adult" || ageGroup === "senior"
+      ? ageGroup
+      : "adult";
+  const pool = GEMINI_VOICE_POOLS[`${g}_${age}`];
+  // Rythme énergique : on démarre un cran plus loin dans le catalogue
+  const offset = pace === "energetic" && voiceVariant === 0 && age === "adult" ? 2 : 0;
+  return pool[(voiceVariant + offset) % pool.length];
 }
 
 function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
@@ -314,12 +404,25 @@ async function synthesizeWithNeuralEdge(
     const tts = new MsEdgeTTS();
     await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
     // Prosodie SSML : rythme et hauteur selon le profil du locuteur d'origine
-    const prosody =
+    const baseProsody =
       direction.pace === "calm"
-        ? { rate: "-8%", pitch: "-2%" }
+        ? { rate: -8, pitch: -2 }
         : direction.pace === "energetic"
-          ? { rate: "+6%", pitch: "+3%" }
-          : { rate: "-2%", pitch: "+0%" };
+          ? { rate: 6, pitch: 3 }
+          : { rate: -2, pitch: 0 };
+    // Différenciation des intervenants semblables quand le catalogue de voix
+    // d'une langue est épuisé : léger décalage de hauteur, stable par personne
+    const variantPitch = [0, -6, 5, -10, 9, -14, 13, -18][
+      Math.min(direction.voiceVariant ?? 0, 7)
+    ];
+    // Enfant / senior : hauteur adaptée à la maturité de la voix d'origine
+    const agePitch =
+      direction.ageGroup === "child" ? 12 : direction.ageGroup === "senior" ? -4 : 0;
+    const fmt = (n: number) => `${n >= 0 ? "+" : ""}${n}%`;
+    const prosody = {
+      rate: fmt(baseProsody.rate),
+      pitch: fmt(baseProsody.pitch + variantPitch + agePitch),
+    };
     const { audioStream } = tts.toStream(text, prosody);
     const chunks: Buffer[] = [];
     for await (const chunk of audioStream) {
@@ -348,6 +451,8 @@ export async function POST(request: NextRequest) {
     tone?: string;
     durationSec?: number;
     targetLang?: string;
+    speakerId?: string;
+    voiceVariant?: number;
   };
 
   const text = String(body.text ?? "")
@@ -368,24 +473,30 @@ export async function POST(request: NextRequest) {
         ? Math.min(60, body.durationSec)
         : undefined,
     lang,
+    gender: body.gender,
+    ageGroup: body.ageGroup,
+    voiceVariant:
+      typeof body.voiceVariant === "number" && body.voiceVariant > 0
+        ? Math.min(7, Math.floor(body.voiceVariant))
+        : 0,
   };
 
   // 1) Tente Gemini TTS
-  const geminiVoice = pickGeminiVoice(body.gender, body.ageGroup, body.pace);
+  const geminiVoice = pickGeminiVoice(body.gender, body.ageGroup, body.pace, direction.voiceVariant);
   const geminiRes = await synthesizeWithGemini(spokenText, geminiVoice, direction);
   if (geminiRes) {
     return new NextResponse(new Uint8Array(geminiRes.buffer), {
       status: 200,
       headers: {
         "Content-Type": geminiRes.contentType,
-        "X-Viraltor-TTS-Engine": "gemini-tts",
+        "X-Viraltor-TTS-Engine": `gemini-${geminiVoice}`,
         "Cache-Control": "no-store",
       },
     });
   }
 
   // 2) Relais automatique illimité sur Voix Neurale HD adaptée (sexe + âge + langue)
-  const neuralVoice = pickNeuralVoice(lang, body.gender, body.ageGroup);
+  const neuralVoice = pickNeuralVoice(lang, body.gender, body.ageGroup, direction.voiceVariant);
   const neuralBuf = await synthesizeWithNeuralEdge(spokenText, neuralVoice, direction);
   if (neuralBuf) {
     return new NextResponse(new Uint8Array(neuralBuf), {

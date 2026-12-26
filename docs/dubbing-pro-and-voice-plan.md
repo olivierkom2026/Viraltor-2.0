@@ -39,3 +39,31 @@ n'activer ElevenLabs (TTS v4 avec voix clonée ou Dubbing v1) que derrière la
 barrière PRO, avec quotas, car le coût par vidéo devient réel. Attention
 juridique : cloner la voix d'un créateur tiers pour un usage commercial
 demande un cadre (consentement/conditions d'utilisation) à valider.
+
+## Diarisation multi-intervenants (26/12/2026)
+
+Constat avant renforcement : partiellement intégré. Chaque segment portait
+déjà sexe + tranche d'âge et la voix TTS en dépendait, mais sans identifiant
+d'intervenant : deux personnes du même sexe/âge partageaient la même voix,
+le ton/rythme étaient globaux, et rien ne garantissait la cohérence entre
+tranches de 2 minutes.
+
+Renforcement (stack existante, aucun service payant ajouté) :
+- Registre d'intervenants stable sur toute la vidéo (`src/lib/viraltor/speakers.ts`) :
+  id S1/S2/…, sexe apparent, âge/maturité, ton, rythme, rôle ; transmis de
+  tranche en tranche, borné à 8 intervenants (au-delà : voix la plus proche).
+- Prompt de script : diarisation explicite, coupe à chaque changement de
+  personne, voix off = intervenant à part, réutilisation des ids connus.
+- Voix distincte et stable par intervenant : catalogues Gemini et Edge
+  tournés selon la variante (rang parmi les semblables), hauteur Edge
+  différenciée quand le catalogue d'une langue est épuisé, direction vocale
+  par personnage (sexe + maturité + ton + rythme propres).
+- Fusion de segments uniquement au sein du même intervenant ; clé de cache
+  audio incluant intervenant + variante.
+- Vérification sans clés : `node scripts/verify-speakers.mjs`
+  (mono-intervenant, dialogue F/H, multi-âges, réapparition, registre borné).
+
+Limites honnêtes : la détection des intervenants repose sur l'écoute de
+Gemini par tranche (pas de modèle de diarisation dédié) ; le catalogue de
+voix par langue reste fini, surtout hors fr/en/es/pt/de/it/zh côté Edge ;
+les chevauchements de voix sont attribués à la voix dominante.

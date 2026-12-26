@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callViraltorAI } from "@/lib/viraltor/ai";
+import {
+  describeRegistryForPrompt,
+  normalizeSpeakers,
+  resolveSegmentSpeaker,
+  type Speaker,
+} from "@/lib/viraltor/speakers";
 
 export const maxDuration = 60;
 
@@ -26,6 +32,10 @@ export type DubSegment = {
   text: string;
   gender: "male" | "female";
   ageGroup: AgeGroup;
+  /** Intervenant stable sur toute la vidéo ("S1", "S2", …) — diarisation. */
+  speakerId: string;
+  tone: string;
+  pace: "calm" | "normal" | "energetic";
 };
 
 export type SpeakerProfile = {
@@ -34,6 +44,8 @@ export type SpeakerProfile = {
   multiSpeaker: boolean;
   tone: string;
   pace: "calm" | "normal" | "energetic";
+  /** Registre des intervenants identifiés (transmis de tranche en tranche). */
+  speakers?: Speaker[];
 };
 
 function parseDurationLabelToSec(label?: string): number {
@@ -56,10 +68,11 @@ function fmtSec(sec: number): string {
  * (ne comble JAMAIS un silence si le présentateur ne parle pas !).
  */
 function sanitizeSpeechAlignedSegments(
-  raw: Partial<DubSegment>[],
+  raw: Array<Partial<DubSegment> & { role?: string }>,
   chunkStartSec: number,
   chunkEndSec: number,
-  profile: SpeakerProfile
+  profile: SpeakerProfile,
+  registry: Speaker[]
 ): DubSegment[] {
   const validAge = (v?: string): AgeGroup =>
     v === "child" || v === "young_adult" || v === "adult" || v === "senior"
@@ -106,16 +119,29 @@ function sanitizeSpeechAlignedSegments(
     if (end > chunkEndSec) end = chunkEndSec;
     if (end <= start + 1) continue;
 
+    // Diarisation : chaque réplique est rattachée à un intervenant stable.
+    // Le registre est enrichi au fil des tranches (nouvelle voix = nouvel id,
+    // voix connue qui réapparaît = même id, donc même voix doublée).
+    const speaker = resolveSegmentSpeaker(s, registry, {
+      gender: profile.primaryGender,
+      ageGroup: profile.ageGroup,
+      tone: profile.tone,
+      pace: profile.pace,
+    });
     out.push({
       startSec: start,
       endSec: end,
       text,
-      gender: s.gender === "female" || s.gender === "male" ? s.gender : profile.primaryGender,
-      ageGroup: validAge(s.ageGroup),
+      gender: speaker.gender,
+      ageGroup: speaker.ageGroup,
+      speakerId: speaker.id,
+      tone: speaker.tone,
+      pace: speaker.pace,
     });
   }
 
-  // Fusionne les répliques trop courtes adjacentes (même voix, pause < 0,6 s,
+  // Fusionne les répliques trop courtes adjacentes (MÊME intervenant uniquement —
+  // jamais deux personnes différentes, même de même sexe/âge — pause < 0,6 s,
   // total <= 16 s) : des phrases plus longues sonnent plus humaines au TTS.
   const merged: DubSegment[] = [];
   for (const seg of out) {
@@ -124,8 +150,7 @@ function sanitizeSpeechAlignedSegments(
     const combined = prev ? seg.endSec - prev.startSec : 0;
     if (
       prev &&
-      prev.gender === seg.gender &&
-      prev.ageGroup === seg.ageGroup &&
+      prev.speakerId === seg.speakerId &&
       gap >= 0 &&
       gap < 0.6 &&
       combined <= 16 &&
@@ -156,6 +181,7 @@ export async function POST(request: NextRequest) {
     chunkStartSec?: number;
     chunkEndSec?: number;
     speakerProfile?: SpeakerProfile;
+    speakers?: Speaker[];
   };
 
   const videoId = String(body.videoId ?? "").trim();
@@ -174,6 +200,11 @@ export async function POST(request: NextRequest) {
     Math.max(chunkStartSec + 20, Math.round(body.chunkEndSec ?? Math.min(totalDurationSec, 120)))
   );
   const isFirstChunk = chunkStartSec === 0 && !body.speakerProfile;
+  // Registre des intervenants : repris du client (tranches précédentes) pour
+  // garder la même voix à chaque personne sur toute la vidéo, même longue.
+  const registry: Speaker[] = normalizeSpeakers(
+    body.speakers ?? body.speakerProfile?.speakers
+  );
 
   const system = `Tu es un ingénieur de synchronisation et doublage cinéma pour Viraltor.
 Écoute AVEC PRÉCISION l'audio de cette vidéo YouTube uniquement entre ${fmtSec(chunkStartSec)} (${chunkStartSec}s) et ${fmtSec(chunkEndSec)} (${chunkEndSec}s).
@@ -187,6 +218,13 @@ ${
    - "pace": "calm" | "normal" | "energetic"`
     : ""
 }
+DIARISATION (plusieurs intervenants) :
+- Identifie CHAQUE voix distincte : sexe apparent, tranche d'âge/maturité (enfant, jeune adulte, adulte, senior), ton et rythme propres à la personne.
+- Attribue à chaque intervenant un identifiant stable "S1", "S2", "S3"… dans l'ordre d'apparition. La voix off / le narrateur est un intervenant à part entière.
+${describeRegistryForPrompt(registry)}
+- Si une voix déjà identifiée réapparaît (même après plusieurs minutes), réutilise EXACTEMENT son identifiant. Une nouvelle voix reçoit le prochain identifiant libre.
+- Coupe le segment à chaque changement d'intervenant, même pour une réplique courte (question/réponse, interruption) : ne mélange JAMAIS deux personnes dans un même segment. En cas de chevauchement bref, attribue le segment à la voix dominante.
+- Chaque segment porte "speakerId", "gender", "ageGroup", "tone" (court, en anglais) et "pace" de SON intervenant.
 2. Génère "segments" : les VRAIES prises de parole de la personne entre ${chunkStartSec}s et ${chunkEndSec}s (répliques de 8 à 16 secondes de préférence, phrases complètes) traduites en ${langName} parlé 100 % naturel, comme un vrai doublage professionnel : contractions naturelles, ponctuation expressive (virgules pour respirer, points pour marquer les idées), aucun style télégraphique. Garde l'orthographe d'origine des marques et noms propres. Écris les nombres et prix comme ils se prononcent.
 RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
 - "startSec" = la seconde EXACTE où la personne commence sa phrase dans la vidéo originale (au dixième près, ex. 3.5).
@@ -195,10 +233,10 @@ RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
 - Calibre STRICTEMENT la longueur de chaque texte à la durée (endSec - startSec) : environ 2,3 mots par seconde (ex. 8 secondes = ~18 mots max) pour que la voix doublée démarre ET s'arrête pile en même temps que l'orateur.
 - ZÉRO répétition d'une phrase entre deux segments.
 Réponds STRICTEMENT en JSON valide :
-{"speakerProfile":{"primaryGender":"male","ageGroup":"adult","multiSpeaker":false,"tone":"warm","pace":"normal"},"segments":[{"startSec":${chunkStartSec},"endSec":${Math.min(
+{"speakerProfile":{"primaryGender":"male","ageGroup":"adult","multiSpeaker":false,"tone":"warm","pace":"normal"},"speakers":[{"id":"S1","gender":"male","ageGroup":"adult","tone":"warm","pace":"normal","role":"presenter"}],"segments":[{"startSec":${chunkStartSec},"endSec":${Math.min(
     chunkEndSec,
     chunkStartSec + 9
-  )},"gender":"male","ageGroup":"adult","text":"..."}]}`;
+  )},"speakerId":"S1","gender":"male","ageGroup":"adult","tone":"warm","pace":"normal","text":"..."}]}`;
 
   const validAge = (v?: string): AgeGroup =>
     v === "child" || v === "young_adult" || v === "adult" || v === "senior" ? v : "adult";
@@ -229,8 +267,16 @@ Réponds STRICTEMENT en JSON valide :
         const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
         const parsed = JSON.parse(cleaned) as {
           speakerProfile?: Partial<SpeakerProfile>;
-          segments?: Partial<DubSegment>[];
+          speakers?: Speaker[];
+          segments?: Array<Partial<DubSegment> & { role?: string }>;
         };
+        // Intervenants déclarés par le modèle : fusionnés au registre connu
+        // (les ids déjà connus gardent leur profil d'origine = voix stable).
+        for (const declared of normalizeSpeakers(parsed.speakers)) {
+          if (!registry.some((s) => s.id === declared.id) && registry.length < 8) {
+            registry.push(declared);
+          }
+        }
         if (isFirstChunk && parsed.speakerProfile) {
           profile = {
             primaryGender: parsed.speakerProfile.primaryGender === "female" ? "female" : "male",
@@ -247,14 +293,21 @@ Réponds STRICTEMENT en JSON valide :
           parsed.segments ?? [],
           chunkStartSec,
           chunkEndSec,
-          profile
+          profile,
+          registry
         );
         if (segments.length > 0) {
+          profile = {
+            ...profile,
+            multiSpeaker: profile.multiSpeaker || registry.length > 1,
+            speakers: registry,
+          };
           return NextResponse.json({
             totalDurationSec,
             chunkStartSec,
             chunkEndSec,
             speakerProfile: profile,
+            speakers: registry,
             segments,
           });
         }
@@ -273,7 +326,8 @@ Réponds STRICTEMENT en JSON valide :
       totalDurationSec,
       chunkStartSec,
       chunkEndSec,
-      speakerProfile: profile,
+      speakerProfile: { ...profile, speakers: registry },
+      speakers: registry,
       segments: [],
     },
     { status: 502 }
