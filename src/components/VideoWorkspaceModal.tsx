@@ -24,10 +24,17 @@ import {
   Mic,
   Headphones,
   Play,
+  Download,
 } from "lucide-react";
 import type { ViraltorVideoResult } from "@/lib/viraltor/types";
 import { getDict } from "@/lib/viraltor/i18n";
 import { filterAdjacentDuplicates } from "@/lib/viraltor/voice-text";
+import {
+  dubExportFilename,
+  encodeWavPcm16,
+  exportPlaybackRate,
+  planDubExport,
+} from "@/lib/viraltor/dub-export";
 
 type StudyGuide = {
   keyTakeaways: string[];
@@ -230,6 +237,8 @@ export function VideoWorkspaceModal({
   const [dubProgress, setDubProgress] = useState(0);
   const [dubStatusText, setDubStatusText] = useState("");
   const [dubError, setDubError] = useState<string | null>(null);
+  const [exportingDub, setExportingDub] = useState(false);
+  const [exportDubMsg, setExportDubMsg] = useState<string | null>(null);
   const [speakerProfile, setSpeakerProfile] = useState<SpeakerProfile | null>(null);
   const [dubSegments, setDubSegments] = useState<DubSegment[]>([]);
   const [currentCaption, setCurrentCaption] = useState<string>("");
@@ -1006,6 +1015,82 @@ export function VideoWorkspaceModal({
     setSpeaking(true);
   }
 
+
+  /**
+   * Export PREMIUM de la piste audio doublée (WAV synchronisé).
+   * On exporte uniquement l'audio généré par Viraltor, assemblé aux bons
+   * timecodes avec silences préservés et volume du curseur Doublage appliqué.
+   * La vidéo YouTube n'est ni téléchargée ni remuxée (conditions YouTube +
+   * droits d'auteur) : voir docs/dubbing-pro-and-voice-plan.md.
+   * Point d'accroche future barrière premium : vérifier l'abonnement ici
+   * (et côté serveur) avant l'export — pas de faux paywall en attendant.
+   */
+  async function exportDubbedAudio() {
+    if (exportingDub || dubSegments.length === 0) return;
+    setExportingDub(true);
+    setExportDubMsg(null);
+    try {
+      const segments = dubSegments;
+      const urls = new Map<number, string>();
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < segments.length) {
+          const i = cursor++;
+          const url = await getSegmentAudioUrl(i, segments, speakerProfile, dubLang);
+          if (url) urls.set(i, url);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, segments.length) }, worker));
+
+      const totalSec = Math.max(60, parseTimestampToSeconds(video.durationLabel || "4:00"));
+      const plan = planDubExport(segments, new Set(urls.keys()), totalSec);
+      if (plan.readyIndexes.length === 0) throw new Error(t.dubErrorMsg);
+
+      const sampleRate = 24000;
+      const offline = new OfflineAudioContext(
+        1,
+        Math.ceil(plan.totalDurationSec * sampleRate),
+        sampleRate
+      );
+      const gain = offline.createGain();
+      gain.gain.value = dubVolumeRef.current / 100;
+      gain.connect(offline.destination);
+      const decodeCtx = new AudioContext();
+      try {
+        for (const i of plan.readyIndexes) {
+          const seg = segments[i];
+          const res = await fetch(urls.get(i) as string);
+          const audioBuffer = await decodeCtx.decodeAudioData(await res.arrayBuffer());
+          const source = offline.createBufferSource();
+          source.buffer = audioBuffer;
+          source.playbackRate.value =
+            calibratedRateRef.current.get(`${dubLang}:${i}`) ??
+            exportPlaybackRate(audioBuffer.duration, seg.endSec - seg.startSec);
+          source.connect(gain);
+          source.start(Math.max(0, seg.startSec));
+        }
+      } finally {
+        void decodeCtx.close().catch(() => {});
+      }
+      const rendered = await offline.startRendering();
+      const wav = encodeWavPcm16(rendered.getChannelData(0), sampleRate);
+      const blob = new Blob([wav.buffer as ArrayBuffer], { type: "audio/wav" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = dubExportFilename(video.originalTitle, dubLang, !plan.complete);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      if (!plan.complete) setExportDubMsg(t.downloadDubPartial);
+    } catch {
+      setExportDubMsg(t.dubErrorMsg);
+    } finally {
+      setExportingDub(false);
+    }
+  }
+
   /** Enregistreur vocal PRO (MediaRecorder → Gemini Audio API) — ne s'arrête JAMAIS tout seul */
   async function toggleProVoiceRecorder() {
     if (recording) {
@@ -1543,6 +1628,36 @@ export function VideoWorkspaceModal({
                         />
                       </label>
                     </div>
+                  )}
+
+
+                  {(dubActive || dubSegments.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={exportDubbedAudio}
+                      disabled={exportingDub || dubSegments.length === 0}
+                      className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-bold text-amber-700 transition-colors hover:bg-amber-500/20 disabled:opacity-60 dark:text-amber-300"
+                    >
+                      {exportingDub ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          {t.downloadDubPreparing}
+                        </>
+                      ) : (
+                        <>
+                          <Download className="h-4 w-4" />
+                          {t.downloadDubBtn} ({dubLang.toUpperCase()})
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold">
+                            <Crown className="h-2.5 w-2.5" /> PRO
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {exportDubMsg && (
+                    <p className="mt-2 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                      {exportDubMsg}
+                    </p>
                   )}
 
                   {dubError && (

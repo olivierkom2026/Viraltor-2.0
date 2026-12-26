@@ -67,3 +67,41 @@ Limites honnêtes : la détection des intervenants repose sur l'écoute de
 Gemini par tranche (pas de modèle de diarisation dédié) ; le catalogue de
 voix par langue reste fini, surtout hors fr/en/es/pt/de/it/zh côté Edge ;
 les chevauchements de voix sont attribués à la voix dominante.
+
+## Téléchargement premium (26/12/2026)
+
+Demande d'Olivier : après le doublage, télécharger la vidéo avec l'audio
+doublé, en respectant ses paramètres (volume original baissé/coupé, volume
+du doublage), accessible uniquement aux utilisateurs premium.
+
+### Ce qui est implémenté : export de la piste audio doublée (PRO)
+
+- Bouton « Télécharger l'audio doublé » avec badge PRO dans l'espace vidéo.
+- Export WAV de la piste doublée complète et synchronisée : segments
+  assemblés à leurs timecodes exacts, silences préservés, même calibration
+  de vitesse que la lecture (0,92–1,12), volume du curseur Doublage appliqué.
+- Assemblage côté client (OfflineAudioContext), aucune dépendance lourde,
+  aucun coût serveur. Nom de fichier : titre + langue (+ `-partiel` si le
+  doublage n'est pas encore complet, état signalé honnêtement à l'écran).
+- Pas de faux paywall : l'auth/abonnement n'existant pas encore, le bouton
+  est visible PRO et l'export fonctionne pour tester. Point d'accroche de
+  la future barrière : vérifier l'abonnement dans `exportDubbedAudio()`
+  (et côté serveur quand l'export passera par une route API).
+
+### Pourquoi pas la vidéo YouTube muxée
+
+Télécharger la vidéo YouTube pour la remuxer avec l'audio doublé violerait
+les conditions d'utilisation de YouTube et les droits d'auteur des
+créateurs, avec un risque direct pour le SaaS (blocage API, retrait,
+responsabilité). Le curseur « volume original » ne peut donc pas être
+appliqué à un fichier exporté : l'export ne contient que l'audio généré
+par Viraltor, qui appartient au produit.
+
+### Voie « vidéo muxée » légitime, à construire plus tard
+
+Pour les vidéos appartenant à l'utilisateur (uploadées par lui, ou dont il
+détient les droits) : upload -> extraction audio -> doublage Viraltor ->
+muxage ffmpeg (piste originale duckée selon le curseur + piste doublée)
+-> fichier vidéo téléchargeable. C'est là, et seulement là, que les deux
+curseurs de volume s'appliqueront au fichier final. À brancher derrière la
+barrière PRO avec quotas (coût de calcul/stockage réel).
