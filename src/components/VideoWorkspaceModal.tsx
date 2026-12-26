@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import type { ViraltorVideoResult } from "@/lib/viraltor/types";
 import { getDict } from "@/lib/viraltor/i18n";
+import { filterAdjacentDuplicates } from "@/lib/viraltor/voice-text";
 
 type StudyGuide = {
   keyTakeaways: string[];
@@ -862,8 +863,11 @@ export function VideoWorkspaceModal({
             setSpeakerProfile(detectedProfile);
           }
           if (Array.isArray(json.segments) && json.segments.length > 0) {
+            // Anti-répétition à la frontière de tranche : la dernière
+            // réplique d'une tranche ne doit pas revenir en tête de la suivante.
+            const freshSegments = filterAdjacentDuplicates(allSegments, json.segments);
             const fromIdx = allSegments.length;
-            allSegments = [...allSegments, ...json.segments].sort(
+            allSegments = [...allSegments, ...freshSegments].sort(
               (a, b) => a.startSec - b.startSec
             );
             setDubSegments(allSegments);

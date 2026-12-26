@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { dedupeRepeatedPhrases } from "@/lib/viraltor/voice-text";
+import { normalizePcm16 } from "@/lib/viraltor/audio-normalize";
 
 export const maxDuration = 60;
 
@@ -54,7 +56,7 @@ function applyPronunciationLexicon(text: string, lang: string): string {
 
 /** Ponctuation naturelle pour la synthèse : respirations, fin de phrase claire. */
 function normalizeForSpeech(text: string): string {
-  let out = text
+  let out = dedupeRepeatedPhrases(text)
     .replace(/\s+/g, " ")
     .replace(/\.{3,}|…/g, ".")
     .replace(/\s[-–—]\s/g, ", ")
@@ -102,12 +104,22 @@ function buildGeminiPrompt(text: string, dir: VoiceDirection): string {
           ? "a young adult"
           : "an adult";
   const genderText = dir.gender === "female" ? "woman" : dir.gender === "male" ? "man" : "person";
+  const maturityText =
+    dir.ageGroup === "child"
+      ? "a light, bright, youthful voice — natural and clear, never a caricature"
+      : dir.ageGroup === "senior"
+        ? "a warm, slightly grainy, mature voice with unhurried phrasing"
+        : dir.ageGroup === "young_adult"
+          ? "a fresh, clear, youthful voice with lively energy"
+          : "a grounded, resonant, mature voice";
   return (
     `You are a professional voice actor dubbing a video into ${langName}. ` +
-    `You voice ONE specific character throughout: ${persona} ${genderText} with a consistent, recognizable voice — never drift toward another character's voice. ` +
-    `Speak like a real human: ${toneText} tone, ${paceText}, natural intonation, ` +
-    `small breaths at commas, emphasis on the key words, and a slight smile in the voice. ` +
-    `Never sound robotic or monotone.${durationText} ` +
+    `You voice ONE specific character throughout: ${persona} ${genderText} with ${maturityText}, ` +
+    `a consistent, recognizable voice — never drift toward another character's voice. ` +
+    `Speak like a real human: ${toneText} tone, ${paceText}, natural intonation that rises and falls ` +
+    `slightly differently from sentence to sentence, small breaths at commas, a brief pause before ` +
+    `the key point, emphasis on the key words, and a slight smile in the voice. ` +
+    `Never sound robotic or monotone, and never repeat a word or phrase that is not in the transcript.${durationText} ` +
     `Read only the following transcript, exactly as written:\n\n${text}`
   );
 }
@@ -385,7 +397,8 @@ async function synthesizeWithGemini(
     if (/pcm|L16/i.test(mime)) {
       const rateMatch = mime.match(/rate=(\d+)/i);
       const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-      return { buffer: wrapPcmAsWav(rawBuffer, sampleRate), contentType: "audio/wav" };
+      const normalized = Buffer.from(normalizePcm16(new Uint8Array(rawBuffer)));
+      return { buffer: wrapPcmAsWav(normalized, sampleRate), contentType: "audio/wav" };
     }
     return { buffer: rawBuffer, contentType: mime };
   } catch {

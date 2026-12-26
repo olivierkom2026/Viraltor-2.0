@@ -6,6 +6,7 @@ import {
   resolveSegmentSpeaker,
   type Speaker,
 } from "@/lib/viraltor/speakers";
+import { dedupeRepeatedPhrases, isNearDuplicateText } from "@/lib/viraltor/voice-text";
 
 export const maxDuration = 60;
 
@@ -93,10 +94,12 @@ function sanitizeSpeechAlignedSegments(
 
   for (let i = 0; i < sorted.length; i++) {
     const s = sorted[i];
-    const text = (s.text as string).replace(/\s+/g, " ").trim();
-    const norm = text.toLowerCase();
-    if (norm === prevNorm) continue;
-    prevNorm = norm;
+    const text = dedupeRepeatedPhrases(
+      (s.text as string).replace(/\s+/g, " ").trim()
+    );
+    // Anti-répétition : même réplique ou quasi-identique à la précédente
+    if (prevNorm && isNearDuplicateText(prevNorm, text)) continue;
+    prevNorm = text;
 
     const minStart = out.length > 0 ? out[out.length - 1].endSec : chunkStartSec;
     const rawStart = Math.round((s.startSec as number) * 10) / 10;
