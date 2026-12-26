@@ -25,10 +25,62 @@ type ItemToTranslate = {
   sentimentReason: string;
 };
 
+type TranslatedItem = {
+  videoId: string;
+  translatedTitle: string;
+  aiSummary: string;
+  sentimentReason: string;
+};
+
+/**
+ * Plafond de sécurité par requête. La recherche Viraltor affiche jusqu'à
+ * 50 solutions : le plafond doit les couvrir toutes (avant : 15, d'où la
+ * traduction partielle rapportée par Olivier). Le travail réel est découpé
+ * en petits lots ci-dessous pour éviter les réponses IA tronquées.
+ */
+const MAX_ITEMS_PER_REQUEST = 60;
+const BATCH_SIZE = 10;
+const PARALLEL_BATCHES = 3;
+
+async function translateBatch(
+  items: ItemToTranslate[],
+  langName: string
+): Promise<TranslatedItem[]> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ai = await callViraltorAI({
+      system: `Tu es un traducteur professionnel multilingue pour Viraltor. Traduis OBLIGATOIREMENT les champs (translatedTitle, aiSummary, sentimentReason) de CHAQUE élément en ${langName}, de façon naturelle, fluide et fidèle. Même si le texte d'origine est dans une autre langue, la sortie DOIT être 100 % en ${langName}. Conserve exactement le même nombre d'éléments et les mêmes videoId, dans le même ordre.
+Réponds STRICTEMENT en JSON valide :
+{"items":[{"videoId":"...","translatedTitle":"...","aiSummary":"...","sentimentReason":"..."}]}`,
+      prompt: JSON.stringify(items),
+      jsonMode: true,
+      temperature: 0.15,
+      // ~450 tokens par élément (titre + résumé + avis) : dimensionné pour
+      // ne jamais tronquer le JSON d'un lot complet.
+      maxTokens: Math.min(6000, 600 + items.length * 450),
+    });
+    if (!ai?.text) continue;
+    try {
+      const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      const parsed = JSON.parse(cleaned) as { items?: TranslatedItem[] };
+      const wanted = new Set(items.map((i) => i.videoId));
+      const valid = (parsed.items ?? []).filter(
+        (i) => i && wanted.has(i.videoId) && typeof i.translatedTitle === "string" && i.translatedTitle.trim()
+      );
+      if (valid.length > 0) return valid;
+    } catch {
+      // JSON tronqué/illisible : on réessaie une fois, puis le client
+      // réessaiera les éléments manquants de son côté.
+    }
+  }
+  return [];
+}
+
 /**
  * POST /api/translate
- * Traduit instantanément les titres, résumés IA et avis communauté des résultats
- * affichés via Gemini (avec fallback Groq) dès que l'utilisateur change de langue.
+ * Traduit les titres, résumés IA et avis communauté de TOUTES les solutions
+ * affichées (jusqu'à 50) dès que l'utilisateur change de langue, par lots
+ * parallèles bornés avec retry. Réussites partielles renvoyées telles
+ * quelles + failedIds pour que le client réessaie uniquement les manquants.
  */
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
@@ -38,47 +90,42 @@ export async function POST(request: NextRequest) {
 
   const targetLang = (body.targetLang || "fr").toLowerCase().slice(0, 2);
   const langName = LANG_NAMES[targetLang] ?? targetLang;
-  const items = Array.isArray(body.items) ? body.items.slice(0, 15) : [];
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const seen = new Set<string>();
+  const items = rawItems
+    .filter((i) => i && typeof i.videoId === "string" && !seen.has(i.videoId) && seen.add(i.videoId))
+    .slice(0, MAX_ITEMS_PER_REQUEST);
 
   if (items.length === 0) {
-    return NextResponse.json({ items: [] });
+    return NextResponse.json({ items: [], failedIds: [] });
   }
 
-  const ai = await callViraltorAI({
-    system: `Tu es un traducteur professionnel multilingue pour Viraltor. Traduis OBLIGATOIREMENT les champs (translatedTitle, aiSummary, sentimentReason) de CHAQUE élément en ${langName}, de façon naturelle, fluide et fidèle. Même si le texte d'origine est dans une autre langue, la sortie DOIT être 100 % en ${langName}.
-Réponds STRICTEMENT en JSON valide :
-{"items":[{"videoId":"...","translatedTitle":"...","aiSummary":"...","sentimentReason":"..."}]}`,
-    prompt: JSON.stringify(items),
-    jsonMode: true,
-    temperature: 0.15,
-    maxTokens: 2800,
-  });
+  const batches: ItemToTranslate[][] = [];
+  for (let i = 0; i < items.length; i += BATCH_SIZE) {
+    batches.push(items.slice(i, i + BATCH_SIZE));
+  }
 
-  if (!ai?.text) {
+  const translated: TranslatedItem[] = [];
+  let cursor = 0;
+  async function worker() {
+    while (cursor < batches.length) {
+      const batch = batches[cursor++];
+      translated.push(...(await translateBatch(batch, langName)));
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(PARALLEL_BATCHES, batches.length) }, worker)
+  );
+
+  const doneIds = new Set(translated.map((i) => i.videoId));
+  const failedIds = items.filter((i) => !doneIds.has(i.videoId)).map((i) => i.videoId);
+
+  if (translated.length === 0) {
     return NextResponse.json(
-      { error: "translate_failed", items: [] },
+      { error: "translate_failed", items: [], failedIds },
       { status: 502 }
     );
   }
 
-  try {
-    const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-    const parsed = JSON.parse(cleaned) as {
-      items?: {
-        videoId: string;
-        translatedTitle: string;
-        aiSummary: string;
-        sentimentReason: string;
-      }[];
-    };
-    return NextResponse.json({
-      items: parsed.items ?? [],
-      provider: ai.provider,
-    });
-  } catch {
-    return NextResponse.json(
-      { error: "translate_parse_failed", items: [] },
-      { status: 502 }
-    );
-  }
+  return NextResponse.json({ items: translated, failedIds });
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Globe,
@@ -40,6 +40,15 @@ import { ViraltorLogo } from "@/components/ViraltorLogo";
 import { VideoWorkspaceModal } from "@/components/VideoWorkspaceModal";
 import type { ViraltorSearchResponse, ViraltorVideoResult } from "@/lib/viraltor/types";
 import { detectBrowserLang, getDict, type ViraltorDict } from "@/lib/viraltor/i18n";
+import {
+  TRANSLATE_CHUNK_SIZE,
+  TRANSLATE_PARALLEL_CHUNKS,
+  applyTranslations,
+  chunkArray,
+  planTranslation,
+  translationCacheKey,
+  type TranslatedFields,
+} from "@/lib/viraltor/translate";
 
 const LANG_OPTIONS = [
   { code: "fr", label: "Français" },
@@ -131,6 +140,11 @@ export default function ViraltorWorkspacePage() {
   const [worldwide, setWorldwide] = useState(true);
   const [loading, setLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
+  const [translateProgress, setTranslateProgress] = useState<{ done: number; total: number } | null>(null);
+  // Cache des traductions par vidéo+langue : revenir à une langue déjà
+  // traduite est instantané, et seuls les titres manquants sont demandés.
+  const translationCacheRef = useRef(new Map<string, TranslatedFields>());
+  const translateRequestRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ViraltorSearchResponse | null>(null);
   const [dark, setDark] = useState(false);
@@ -193,75 +207,101 @@ export default function ViraltorWorkspacePage() {
     setSidebarOpen(false);
   }
 
-  /** Changement de langue AUTONOME : dictionnaire 0 ms + mode Original YouTube ou traduction IA */
+  /** Changement de langue AUTONOME : dictionnaire 0 ms + mode Original YouTube ou traduction IA.
+   *  Traduit TOUTES les solutions affichées (jusqu'à 50), par lots progressifs
+   *  avec cache par vidéo+langue et retry des échecs — jamais limité à une partie. */
   async function handleLanguageChange(newLang: string) {
     setSelectedLang(newLang);
+    const requestId = ++translateRequestRef.current;
     if (newLang === "original") {
       // Retour instantané aux titres originaux YouTube (0 ms, aucun appel API)
+      setTranslating(false);
+      setTranslateProgress(null);
       return;
     }
 
     setUiLang(newLang);
     if (!data || data.results.length === 0) return;
 
+    const allResults = data.results;
+    const { cached, missing } = planTranslation(allResults, translationCacheRef.current, newLang);
+
+    const applyMap = (map: Map<string, TranslatedFields>) => {
+      if (map.size === 0) return;
+      setData((prev) =>
+        prev ? { ...prev, targetLang: newLang, results: applyTranslations(prev.results, map, newLang) } : prev
+      );
+      setActiveVideo((prev) => (prev ? applyTranslations([prev], map, newLang)[0] : prev));
+      setSavedVideos((prev) => applyTranslations(prev, map, newLang));
+    };
+
+    // 1) Ce qui est déjà en cache s'affiche immédiatement.
+    applyMap(cached);
+    if (missing.length === 0) return;
+
     setTranslating(true);
-    try {
-      const res = await fetch("/api/translate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          targetLang: newLang,
-          items: data.results.map((v) => ({
-            videoId: v.videoId,
-            originalTitle: v.originalTitle,
-            aiSummary: v.aiSummary,
-            sentimentReason: v.sentimentReason,
-          })),
-        }),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          items?: {
-            videoId: string;
-            translatedTitle: string;
-            aiSummary: string;
-            sentimentReason: string;
-          }[];
-        };
-        const map = new Map((json.items ?? []).map((i) => [i.videoId, i]));
-        setData((prev) => {
-          if (!prev) return prev;
-          const updatedResults = prev.results.map((v) => {
-            const tr = map.get(v.videoId);
-            if (!tr) return v;
-            return {
-              ...v,
-              translatedTitle: tr.translatedTitle || v.translatedTitle,
-              aiSummary: tr.aiSummary || v.aiSummary,
-              sentimentReason: tr.sentimentReason || v.sentimentReason,
-              isTranslated:
-                v.originalLang.toLowerCase() !== newLang.toLowerCase() ||
-                (tr.translatedTitle || "").toLowerCase() !== v.originalTitle.toLowerCase(),
-            };
+    let done = cached.size;
+    setTranslateProgress({ done, total: allResults.length });
+
+    const fetchChunk = async (
+      chunk: typeof missing
+    ): Promise<Map<string, TranslatedFields>> => {
+      const map = new Map<string, TranslatedFields>();
+      let pending = chunk;
+      // Un retry ciblé sur les seuls éléments manquants/échoués.
+      for (let attempt = 0; attempt < 2 && pending.length > 0; attempt++) {
+        try {
+          const res = await fetch("/api/translate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              targetLang: newLang,
+              items: pending.map((v) => ({
+                videoId: v.videoId,
+                originalTitle: v.originalTitle,
+                aiSummary: v.aiSummary,
+                sentimentReason: v.sentimentReason,
+              })),
+            }),
           });
-          return { ...prev, targetLang: newLang, results: updatedResults };
-        });
-        setActiveVideo((prev) => {
-          if (!prev) return prev;
-          const tr = map.get(prev.videoId);
-          if (!tr) return prev;
-          return {
-            ...prev,
-            translatedTitle: tr.translatedTitle || prev.translatedTitle,
-            aiSummary: tr.aiSummary || prev.aiSummary,
-            sentimentReason: tr.sentimentReason || prev.sentimentReason,
-          };
-        });
+          if (!res.ok && attempt === 0) continue;
+          const json = (await res.json().catch(() => ({}))) as { items?: TranslatedFields[] };
+          for (const item of json.items ?? []) {
+            if (item?.videoId && item.translatedTitle) map.set(item.videoId, item);
+          }
+        } catch {
+          // non bloquant : le retry ci-dessus couvre l'échec réseau ponctuel
+        }
+        pending = pending.filter((v) => !map.has(v.videoId));
       }
-    } catch {
-      // non bloquant
+      return map;
+    };
+
+    try {
+      const chunks = chunkArray(missing, TRANSLATE_CHUNK_SIZE);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < chunks.length) {
+          if (translateRequestRef.current !== requestId) return; // langue changée entre-temps
+          const chunk = chunks[cursor++];
+          const map = await fetchChunk(chunk);
+          if (translateRequestRef.current !== requestId) return;
+          map.forEach((fields, videoId) => {
+            translationCacheRef.current.set(translationCacheKey(videoId, newLang), fields);
+          });
+          done += map.size;
+          setTranslateProgress({ done, total: allResults.length });
+          applyMap(map); // affichage progressif, lot par lot
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(TRANSLATE_PARALLEL_CHUNKS, chunks.length) }, worker)
+      );
     } finally {
-      setTranslating(false);
+      if (translateRequestRef.current === requestId) {
+        setTranslating(false);
+        setTranslateProgress(null);
+      }
     }
   }
 
@@ -655,6 +695,9 @@ export default function ViraltorWorkspacePage() {
                       {translating && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-[#38BDF8]">
                           <Loader2 className="h-3 w-3 animate-spin" /> {t.translatingLabel}
+                          {translateProgress && translateProgress.total > 0
+                            ? ` ${translateProgress.done}/${translateProgress.total}`
+                            : ""}
                         </span>
                       )}
                     </div>
