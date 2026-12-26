@@ -1,0 +1,132 @@
+/**
+ * Gardes de lecture du doublage (test live du 26/12/2026 : répétitions
+ * nettes entendues sur une vidéo courte mono-intervenant malgré
+ * l'anti-répétition du script).
+ *
+ * Causes réelles identifiées dans le code :
+ * 1. Le script peut renvoyer des segments qui se CHEVAUCHENT dans le temps
+ *    (même passage décrit deux fois avec des timecodes légèrement
+ *    différents). La boucle de lecture jouait le premier, puis le doublon
+ *    chevauchant — d'où des phrases redites deux fois.
+ * 2. L'audio était mis en cache par INDEX de segment ; quand une nouvelle
+ *    tranche arrivait et que la liste était re-triée, les index bougeaient
+ *    et un segment pouvait récupérer l'audio d'un autre — phrases dans le
+ *    désordre.
+ * 3. Rien n'empêchait de rejouer un segment déjà lu si le temps du lecteur
+ *    reculait légèrement (buffering, seek) hors recul manuel franc.
+ *
+ * Gardes, sans toucher aux timings/synchronisation validés :
+ * - normalisation : tri strict par timecode, suppression des doublons
+ *   chevauchants/adjacents quasi identiques, aucun chevauchement restant
+ *   (fin bornée au début du suivant) ;
+ * - identité stable de segment (timecode + intervenant + texte) pour le
+ *   cache audio et l'ensemble des segments déjà lus, indépendante des index ;
+ * - curseur monotone : on ne joue jamais un segment commençant avant le
+ *   dernier segment joué, sauf recul manuel explicite (seek).
+ * Logique pure, vérifiée par scripts/verify-dub-playback.mjs.
+ */
+import { isNearDuplicateText } from "./voice-text";
+
+export type PlaybackSegment = {
+  startSec: number;
+  endSec: number;
+  text: string;
+  speakerId?: string;
+};
+
+/** Identité stable d'un segment, indépendante de sa position dans la liste. */
+export function segmentKey(seg: PlaybackSegment): string {
+  const text = seg.text.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 80);
+  return `${seg.startSec.toFixed(2)}|${seg.speakerId ?? "S1"}|${text}`;
+}
+
+/**
+ * Normalise une liste de segments pour la lecture : tri par timecode,
+ * suppression des doublons (chevauchement temporel important OU texte
+ * quasi identique adjacent), fins bornées pour ne jamais chevaucher.
+ * Un refrain repris plus tard (pas de chevauchement, écart franc) est
+ * conservé.
+ */
+export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
+  segments: T[]
+): T[] {
+  const sorted = [...segments]
+    .filter((s) => s && s.text?.trim() && s.endSec > s.startSec)
+    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+
+  const out: T[] = [];
+  for (const seg of sorted) {
+    const prev = out[out.length - 1];
+    if (prev) {
+      const overlap = Math.min(prev.endSec, seg.endSec) - seg.startSec;
+      const shorter = Math.min(prev.endSec - prev.startSec, seg.endSec - seg.startSec);
+      const sameSpeaker = (seg.speakerId ?? "") === (prev.speakerId ?? "");
+      // Même passage décrit deux fois : chevauchement > 40 % du plus court,
+      // même intervenant ou texte quasi identique. Deux intervenants
+      // différents qui se chevauchent vraiment sont conservés (fin bornée).
+      if (
+        overlap > 0 &&
+        shorter > 0 &&
+        overlap / shorter > 0.4 &&
+        (sameSpeaker || isNearDuplicateText(prev.text, seg.text))
+      ) {
+        // On garde le segment le plus long (le plus complet), à timecode égal.
+        if (seg.endSec - seg.startSec > prev.endSec - prev.startSec) {
+          out[out.length - 1] = { ...seg, startSec: prev.startSec };
+        }
+        continue;
+      }
+      // Texte quasi identique collé au précédent (même intervenant) : doublon.
+      if (
+        sameSpeaker &&
+        seg.startSec - prev.endSec < 3 &&
+        isNearDuplicateText(prev.text, seg.text)
+      ) {
+        continue;
+      }
+      // Chevauchement léger entre intervenants différents : on borne la fin
+      // du précédent au début du suivant, ordre strict garanti.
+      if (seg.startSec < prev.endSec) {
+        prev.endSec = Math.max(prev.startSec + 0.5, seg.startSec);
+      }
+    }
+    out.push({ ...seg });
+  }
+  return out;
+}
+
+/**
+ * Garde de lecture : un segment ne peut être joué que s'il n'a jamais été
+ * joué ET s'il ne commence pas avant le dernier segment joué (curseur
+ * monotone). `allowBeforeSec` sert au recul manuel explicite : après un
+ * seek arrière, les segments à partir de cette position redeviennent
+ * jouables (l'appelant purge alors l'ensemble des joués en conséquence).
+ */
+export function canPlaySegment(
+  seg: PlaybackSegment,
+  playedKeys: ReadonlySet<string>,
+  lastPlayedStartSec: number
+): boolean {
+  if (playedKeys.has(segmentKey(seg))) return false;
+  if (seg.startSec < lastPlayedStartSec - 0.01) return false;
+  return true;
+}
+
+/**
+ * Priorité de génération TTS : les segments proches de la position de
+ * lecture d'abord (ceux qu'on va entendre tout de suite), puis le reste
+ * dans l'ordre. Améliore le démarrage et les reprises sans augmenter le
+ * parallélisme au-delà du borné existant.
+ */
+export function prioritizeSegmentIndexes<T extends PlaybackSegment>(
+  segments: T[],
+  fromSec: number
+): number[] {
+  const upcoming: number[] = [];
+  const past: number[] = [];
+  segments.forEach((seg, i) => {
+    if (seg.endSec > fromSec) upcoming.push(i);
+    else past.push(i);
+  });
+  return [...upcoming, ...past];
+}

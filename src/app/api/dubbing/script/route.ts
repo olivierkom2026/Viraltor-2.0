@@ -235,6 +235,8 @@ RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
 - S'il y a une intro musicale, une transition ou un silence dans la vidéo originale, NE METS AUCUN SEGMENT pendant ce silence : laisse un trou réel entre endSec du segment N et startSec du segment N+1 !
 - Calibre STRICTEMENT la longueur de chaque texte à la durée (endSec - startSec) : environ 2,3 mots par seconde (ex. 8 secondes = ~18 mots max) pour que la voix doublée démarre ET s'arrête pile en même temps que l'orateur.
 - ZÉRO répétition d'une phrase entre deux segments.
+- COUVERTURE COMPLÈTE : couvre TOUTES les prises de parole de la tranche, y compris la toute première phrase dès ${chunkStartSec}s (même courte, même pendant une intro) et les répliques courtes de dialogue. Ne saute aucune parole audible : un trou sans segment = original non doublé entendu par l'utilisateur.
+- Aucun segment ne doit en chevaucher un autre : un seul segment par passage de parole, timecodes strictement croissants.
 Réponds STRICTEMENT en JSON valide :
 {"speakerProfile":{"primaryGender":"male","ageGroup":"adult","multiSpeaker":false,"tone":"warm","pace":"normal"},"speakers":[{"id":"S1","gender":"male","ageGroup":"adult","tone":"warm","pace":"normal","role":"presenter"}],"segments":[{"startSec":${chunkStartSec},"endSec":${Math.min(
     chunkEndSec,
