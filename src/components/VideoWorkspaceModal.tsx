@@ -190,6 +190,7 @@ export function VideoWorkspaceModal({
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const [dubActive, setDubActive] = useState(false);
   const [dubLoading, setDubLoading] = useState(false);
+  const [dubPreparingMore, setDubPreparingMore] = useState(false);
   const [dubProgress, setDubProgress] = useState(0);
   const [dubStatusText, setDubStatusText] = useState("");
   const [dubError, setDubError] = useState<string | null>(null);
@@ -206,6 +207,7 @@ export function VideoWorkspaceModal({
   const inflightAudioRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const dubActiveRef = useRef(false);
   const dubAbortRef = useRef(false);
+  const dubRunRef = useRef(0);
 
   function measureAudioDuration(url: string): Promise<number | null> {
     return new Promise((resolve) => {
@@ -364,8 +366,10 @@ export function VideoWorkspaceModal({
 
   function stopDubbing(unmuteOriginal = true) {
     dubAbortRef.current = true;
+    dubRunRef.current += 1;
     setDubActive(false);
     setDubLoading(false);
+    setDubPreparingMore(false);
     setDubProgress(0);
     setDubStatusText("");
     setCurrentCaption("");
@@ -531,6 +535,10 @@ export function VideoWorkspaceModal({
         return;
       }
 
+      // Précharge les répliques suivantes pendant la lecture (génération en arrière-plan)
+      for (let k = idx + 1; k <= Math.min(idx + 3, dubSegments.length - 1); k++) {
+        void getSegmentAudioUrl(k, dubSegments, speakerProfile, dubLang);
+      }
       isSwitchingSegRef.current = true;
       currentSegIdxRef.current = idx;
       playedSegsRef.current.add(idx);
@@ -577,7 +585,13 @@ export function VideoWorkspaceModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dubActive, dubSegments, speakerProfile, dubLang, video.videoId]);
 
-  /** Lance le Studio de préparation du doublage COMPLET par chapitres de 3 min (fonctionne sur 5 min, 28 min ou 1 h !) */
+  /**
+   * Lance le doublage en LECTURE PROGRESSIVE :
+   * - le script est généré par chapitres de 2 min et les voix en parallèle borné (3 à la fois) ;
+   * - la lecture démarre dès les premières répliques prêtes, sans attendre la vidéo entière ;
+   * - la génération continue en arrière-plan ; le cache par vidéo+langue est réutilisé ;
+   * - la progression reflète les segments réellement prêts + temps restant estimé.
+   */
   async function toggleSynchronizedDubbing() {
     if (dubActive) {
       stopDubbing(true);
@@ -585,39 +599,144 @@ export function VideoWorkspaceModal({
     }
 
     const lang = dubLang;
+    const runId = ++dubRunRef.current;
+    const alive = () => !dubAbortRef.current && dubRunRef.current === runId;
     dubAbortRef.current = false;
     setDubLoading(true);
     setDubError(null);
-    setDubProgress(2);
+    setDubProgress(0);
     setDubStatusText(`${t.dubPreparingTitle} (${lang.toUpperCase()})…`);
 
+    let startPos = 0;
     try {
+      startPos = ytPlayerRef.current?.getCurrentTime() ?? 0;
       ytPlayerRef.current?.pauseVideo();
     } catch {
       // ignore
     }
 
-    try {
-      const totalSec = Math.max(
-        60,
-        parseTimestampToSeconds(video.durationLabel || "4:00")
+    const totalSec = Math.max(60, parseTimestampToSeconds(video.durationLabel || "4:00"));
+    const chunkLen = 120;
+    const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
+    const startedAt = Date.now();
+
+    const cachedEntry = segmentsByLangRef.current.get(lang);
+    let allSegments: DubSegment[] = cachedEntry?.segments ?? [];
+    let detectedProfile: SpeakerProfile | null = cachedEntry?.profile ?? null;
+    let scriptDone = allSegments.length > 0;
+    let activated = false;
+    let readyCount = 0;
+    let okAudioCount = 0;
+    const enqueued = new Set<number>();
+    const queue: number[] = [];
+
+    const estTotalSegments = () =>
+      Math.max(allSegments.length, Math.round(totalSec / 9), 1);
+
+    const updateProgress = () => {
+      if (!alive()) return;
+      const total = estTotalSegments();
+      const pct = scriptDone && readyCount >= allSegments.length
+        ? 100
+        : Math.min(99, Math.round((readyCount / total) * 100));
+      setDubProgress(pct);
+      let eta = "";
+      if (readyCount >= 2 && readyCount < total) {
+        const ratePerSec = readyCount / Math.max(1, (Date.now() - startedAt) / 1000);
+        const remainSec = Math.round((total - readyCount) / Math.max(ratePerSec, 0.01));
+        eta = remainSec >= 60
+          ? ` · ~${Math.ceil(remainSec / 60)} min restantes`
+          : ` · ~${remainSec} s restantes`;
+      }
+      setDubStatusText(
+        `${t.dubPreparingTitle} · ${readyCount}/${total} (${lang.toUpperCase()})${eta}`
       );
-      const chunkLen = 120; // 2 minutes par chapitre pour une précision au dixième de seconde sur les pauses/silences
-      const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
+    };
 
-      let allSegments: DubSegment[] = [];
-      let detectedProfile: SpeakerProfile | null = null;
+    const maybeActivate = () => {
+      if (activated || !alive()) return;
+      const firstIdx = Math.max(
+        0,
+        allSegments.findIndex((seg) => seg.endSec > startPos)
+      );
+      const needed = Math.min(firstIdx + 3, allSegments.length - 1);
+      const readyThrough = (i: number) =>
+        audioCacheRef.current.has(`${video.videoId}:${lang}:${i}`);
+      const enough =
+        allSegments.length > 0 &&
+        (readyThrough(firstIdx) && (needed <= firstIdx || readyThrough(needed) || readyCount >= 4));
+      if (!enough && !(scriptDone && okAudioCount > 0)) return;
+      activated = true;
+      setDubLoading(false);
+      setDubPreparingMore(!scriptDone || readyCount < allSegments.length);
+      currentSegIdxRef.current = -1;
+      playedSegsRef.current.clear();
+      lastTimeRef.current = startPos;
+      try {
+        ytPlayerRef.current?.mute();
+        if (startPos > 1) ytPlayerRef.current?.seekTo(startPos, true);
+        ytPlayerRef.current?.playVideo();
+      } catch {
+        // ignore
+      }
+      setDubActive(true);
+    };
 
-      for (let c = 0; c < totalChunks; c++) {
-        if (dubAbortRef.current) return;
+    const enqueueFrom = (fromIdx: number) => {
+      for (let i = fromIdx; i < allSegments.length; i++) {
+        if (!enqueued.has(i)) {
+          enqueued.add(i);
+          queue.push(i);
+        }
+      }
+    };
+
+    const ttsWorker = async () => {
+      while (alive()) {
+        const i = queue.shift();
+        if (i === undefined) {
+          if (scriptDone) return;
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        const profile = detectedProfile ?? {
+          primaryGender: "male" as const,
+          ageGroup: "adult" as const,
+          multiSpeaker: false,
+          tone: "warm and natural",
+          pace: "normal" as const,
+        };
+        const url = await getSegmentAudioUrl(i, allSegments, profile, lang);
+        if (!alive()) return;
+        readyCount += 1;
+        if (url) {
+          okAudioCount += 1;
+          const realDur = await measureAudioDuration(url);
+          if (realDur && allSegments[i]) {
+            const winSec = Math.max(1.5, allSegments[i].endSec - allSegments[i].startSec);
+            // Vitesse resserrée autour de 1,0 : on préserve le naturel de la voix
+            const exactRate = Math.min(1.12, Math.max(0.92, realDur / winSec));
+            calibratedRateRef.current.set(`${lang}:${i}`, exactRate);
+          }
+        }
+        updateProgress();
+        maybeActivate();
+      }
+    };
+
+    try {
+      const workers = [ttsWorker(), ttsWorker(), ttsWorker()];
+      if (allSegments.length > 0) {
+        setDubSegments(allSegments);
+        if (detectedProfile) setSpeakerProfile(detectedProfile);
+        enqueueFrom(0);
+        updateProgress();
+      }
+
+      for (let c = 0; c < totalChunks && !scriptDone; c++) {
+        if (!alive()) return;
         const start = c * chunkLen;
         const end = Math.min(totalSec, (c + 1) * chunkLen);
-
-        setDubProgress(Math.max(4, Math.round((c / totalChunks) * 58)));
-        setDubStatusText(
-          `${t.dubPreparingTitle} · ${c + 1}/${totalChunks} (${lang.toUpperCase()})`
-        );
-
         const res = await fetch("/api/dubbing/script", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -631,7 +750,7 @@ export function VideoWorkspaceModal({
             speakerProfile: detectedProfile ?? undefined,
           }),
         });
-
+        if (!alive()) return;
         if (res.ok) {
           const json = (await res.json()) as {
             segments?: DubSegment[];
@@ -642,18 +761,22 @@ export function VideoWorkspaceModal({
             setSpeakerProfile(json.speakerProfile);
           }
           if (Array.isArray(json.segments) && json.segments.length > 0) {
-            allSegments = [...allSegments, ...json.segments];
+            const fromIdx = allSegments.length;
+            allSegments = [...allSegments, ...json.segments].sort(
+              (a, b) => a.startSec - b.startSec
+            );
+            setDubSegments(allSegments);
+            enqueueFrom(fromIdx);
+            updateProgress();
+            maybeActivate();
           }
-        } else if (c === 0) {
+        } else if (c === 0 && allSegments.length === 0) {
           throw new Error(t.dubErrorMsg);
         }
       }
-
-      if (dubAbortRef.current) return;
-
-      if (allSegments.length === 0) {
-        throw new Error(t.dubErrorMsg);
-      }
+      scriptDone = true;
+      if (!alive()) return;
+      if (allSegments.length === 0) throw new Error(t.dubErrorMsg);
 
       const finalProfile: SpeakerProfile = detectedProfile ?? {
         primaryGender: "male",
@@ -662,64 +785,29 @@ export function VideoWorkspaceModal({
         tone: "warm and natural",
         pace: "normal",
       };
+      detectedProfile = finalProfile;
       setSpeakerProfile(finalProfile);
-      setDubSegments(allSegments);
-      currentSegIdxRef.current = -1;
-      playedSegsRef.current.clear();
-      lastTimeRef.current = 0;
+      segmentsByLangRef.current.set(lang, { segments: allSegments, profile: finalProfile });
+      updateProgress();
+      maybeActivate();
 
-      // Étape 2 : Pré-génération INTÉGRALE (100 % des pistes audio HD)
-      // Étape 3 : Alignement temporel exact (mesure de durée réelle + calibration playbackRate sur chaque réplique)
-      const preloadCount = allSegments.length;
-      let readyCount = 0;
-      let okAudioCount = 0;
-      for (let i = 0; i < preloadCount; i++) {
-        if (dubAbortRef.current) return;
-        const url = await getSegmentAudioUrl(i, allSegments, finalProfile, lang);
-        readyCount += 1;
-        if (url) {
-          okAudioCount += 1;
-          const realDur = await measureAudioDuration(url);
-          if (realDur) {
-            const winSec = Math.max(1.5, allSegments[i].endSec - allSegments[i].startSec);
-            const exactRate = Math.min(1.32, Math.max(0.88, realDur / winSec));
-            calibratedRateRef.current.set(`${lang}:${i}`, exactRate);
-          }
-        }
-        setDubProgress(45 + Math.round((readyCount / preloadCount) * 54));
-        setDubStatusText(
-          `${t.dubPreparingTitle} · ${readyCount}/${preloadCount} (${lang.toUpperCase()})`
-        );
-        if (i + 1 < preloadCount && !dubAbortRef.current) {
-          await new Promise((r) => setTimeout(r, 350));
-        }
-      }
-
-      if (dubAbortRef.current) return;
-      if (okAudioCount === 0) {
-        throw new Error(t.dubErrorMsg);
-      }
-
+      await Promise.all(workers);
+      if (!alive()) return;
+      if (okAudioCount === 0) throw new Error(t.dubErrorMsg);
       setDubProgress(100);
-      try {
-        ytPlayerRef.current?.mute();
-        ytPlayerRef.current?.seekTo(0, true);
-        ytPlayerRef.current?.playVideo();
-      } catch {
-        // ignore
-      }
-      setDubActive(true);
+      setDubPreparingMore(false);
+      maybeActivate();
     } catch (e) {
-      if (!dubAbortRef.current) {
+      if (alive() && !activated) {
         setDubError(e instanceof Error ? e.message : t.dubErrorMsg);
-      }
-      try {
-        ytPlayerRef.current?.unMute();
-      } catch {
-        // ignore
+        try {
+          ytPlayerRef.current?.unMute();
+        } catch {
+          // ignore
+        }
       }
     } finally {
-      setDubLoading(false);
+      if (alive() && !activated) setDubLoading(false);
     }
   }
 
@@ -1072,6 +1160,11 @@ export function VideoWorkspaceModal({
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
                   {t.dubActiveBanner} ({dubLang.toUpperCase()})
+                  {dubPreparingMore && (
+                    <span className="ml-2 normal-case tracking-normal text-slate-500 dark:text-slate-400">
+                      · {dubStatusText} ({dubProgress} %)
+                    </span>
+                  )}
                 </p>
                 <p className="mt-1 text-xs font-medium leading-relaxed text-slate-800 dark:text-slate-100">
                   {currentCaption || "…"}
