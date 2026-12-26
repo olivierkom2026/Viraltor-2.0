@@ -102,6 +102,7 @@ Pour la requête utilisateur donnée :
 1. Donne "shortEn" : 3 à 4 mots-clés anglais ultra-efficaces sur YouTube.
 2. Traduis OBLIGATOIREMENT la requête en une formulation YouTube COURTE (3 à 5 mots-clés naturels) dans CHACUNE des 12 langues suivantes (clés en minuscules) :
 fr, en, es, pt, de, it, ar, hi, zh, ja, ko, tr.
+3. Écris chaque traduction dans l'écriture native de la langue : hindi en devanagari (jamais en anglais ni en romanisation), japonais en kana/kanji (jamais « EC » ni romaji), arabe en arabe, chinois en caractères chinois, coréen en hangul. Traduis aussi les termes métier (ex. e-commerce, produits gagnants) dans la langue cible.
 Réponds STRICTEMENT en JSON valide :
 {"shortEn":"...","translations":{"fr":"...","en":"...","es":"...","pt":"...","de":"...","it":"...","ar":"...","hi":"...","zh":"...","ja":"...","ko":"...","tr":"..."}}`;
 
@@ -124,16 +125,33 @@ Réponds STRICTEMENT en JSON valide :
     return out;
   };
 
-  let translations = normTranslations(parsed.translations);
+  // Validation d'écriture : une traduction hi/ja/ar/zh/ko sans caractères natifs est rejetée
+  const NATIVE_SCRIPT: Record<string, RegExp> = {
+    hi: /[\u0900-\u097F]/,
+    ja: /[\u3040-\u30FF\u4E00-\u9FFF]/,
+    ar: /[\u0600-\u06FF]/,
+    zh: /[\u4E00-\u9FFF]/,
+    ko: /[\uAC00-\uD7AF]/,
+  };
+  const validTranslations = (raw: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const script = NATIVE_SCRIPT[k];
+      if (!script || script.test(v)) out[k] = v;
+    }
+    return out;
+  };
+
+  let translations = validTranslations(normTranslations(parsed.translations));
 
   // Si moins de 8 langues ont été traduites (ex. réponse IA partielle), on relance une passe dédiée
-  if (Object.keys(translations).length < 8) {
+  if (Object.keys(translations).length < 12) {
     const retry = await callAiJson<{ translations?: Record<string, string> }>(
-      `Traduis "${query}" dans ces 12 langues (3-5 mots YouTube chacune). JSON strict uniquement: {"translations":{"fr":"","en":"","es":"","pt":"","de":"","it":"","ar":"","hi":"","zh":"","ja":"","ko":"","tr":""}}`,
+      `Traduis "${query}" dans ces 12 langues (3-5 mots YouTube chacune, écriture native obligatoire : hindi en devanagari, japonais en kana/kanji sans romaji ni "EC", arabe, chinois, coréen en hangul). JSON strict uniquement: {"translations":{"fr":"","en":"","es":"","pt":"","de":"","it":"","ar":"","hi":"","zh":"","ja":"","ko":"","tr":""}}`,
       query,
       { translations: {} }
     );
-    translations = { ...normTranslations(retry.translations), ...translations };
+    translations = { ...validTranslations(normTranslations(retry.translations)), ...translations };
   }
 
   const shortFallbackEn = parsed.shortEn?.trim() || translations["en"] || basicFallback;

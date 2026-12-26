@@ -65,7 +65,7 @@ Réponds STRICTEMENT en JSON valide :
 {
   "keyTakeaways": ["3 à 4 points essentiels concrets tirés de la vidéo"],
   "actionSteps": ["3 étapes pratiques et actionnables pour appliquer la méthode"],
-  "voiceScript": "Un résumé parlé fluide et naturel de 3 à 4 phrases en ${langName} prêt à être lu à voix haute (sans markdown ni puces)"
+  "voiceScript": "Un résumé parlé fluide et naturel de 3 à 4 phrases COMPLÈTES en ${langName} prêt à être lu à voix haute (sans markdown ni puces, ne termine JAMAIS par des points de suspension)"
 }`;
 
   const prompt = JSON.stringify({
@@ -84,7 +84,7 @@ Réponds STRICTEMENT en JSON valide :
     youtubeUrl,
     jsonMode: true,
     temperature: 0.3,
-    maxTokens: 900,
+    maxTokens: 1600,
   });
 
   if (!ai) return NextResponse.json(fallback);
@@ -101,7 +101,7 @@ Réponds STRICTEMENT en JSON valide :
         : fallback.actionSteps,
       voiceScript:
         typeof parsed.voiceScript === "string" && parsed.voiceScript.trim()
-          ? parsed.voiceScript
+          ? parsed.voiceScript.replace(/\s*(\.\.\.|…)\s*$/, ".")
           : fallback.voiceScript,
       provider: ai.provider,
       model: ai.model,

@@ -1,0 +1,41 @@
+# Viraltor — Plan barrière PRO et voix clonée (à valider, non activé)
+
+Document de décision du 26/12/2026. Rien ici n'est activé : pas de faux paywall,
+aucun nouveau service payant branché sans l'accord d'Olivier.
+
+## 1. Barrière PRO minimale (le doublage est aujourd'hui gratuit et anonyme)
+
+État actuel : Supabase est présent mais le schéma ne contient que recherches et
+favoris. Aucune table profil/abonnement, aucun contrôle dans `/api/dubbing/*`.
+
+Plan minimal, dans l'ordre :
+1. Auth Supabase (email + Google) côté client, session SSR déjà en place.
+2. Tables : `profiles` (id, country, default_lang) et `subscriptions`
+   (user_id, plan, status, current_period_end, provider, provider_ref).
+3. Contrôle serveur dans `/api/dubbing/script` et `/api/dubbing/tts` :
+   session requise + abonnement actif, sinon `402` avec message d'upsell.
+   Le contrôle doit être serveur : un badge UI ne protège rien.
+4. Paiement adapté au marché : Mobile Money (Orange/MTN) via un agrégateur
+   local d'abord, carte ensuite. Ne pas lancer Stripe seul pour le Cameroun.
+5. Quotas par plan (minutes de doublage/mois) pour maîtriser le coût TTS,
+   compteur d'usage par utilisateur.
+6. Essai gratuit limité (ex. 3 doublages) plutôt qu'accès anonyme illimité.
+
+## 2. Voix clonée / fournisseur supérieur (option, coût estimé)
+
+Aujourd'hui : Gemini TTS (direction de prosodie ajoutée) + relais Edge Neural.
+Pour rapprocher la voix de l'original (clonage de la voix du créateur dans la
+langue cible), l'option de référence est ElevenLabs. Tarifs API publics
+relevés fin décembre 2026 (à revérifier avant engagement) :
+- TTS qualité (v4/v3/Multilingual) : ~0,08 $ / 1 000 caractères
+  (≈ 0,08 $ par minute de parole, soit ~1,35 $ pour une vidéo de 17 min).
+- TTS rapide (Flash/Turbo) : ~0,04 $ / 1 000 caractères.
+- Dubbing v1 (préserve la voix) : ~0,50 $/min sans filigrane
+  (≈ 8,50 $ pour 17 min) ; Dubbing v2 : ~2,20 $/min.
+- Plans : Starter 6 $/mois, Creator 22 $/mois, Pro 99 $/mois.
+
+Recommandation : rester sur Gemini + Edge tant que le doublage est gratuit ;
+n'activer ElevenLabs (TTS v4 avec voix clonée ou Dubbing v1) que derrière la
+barrière PRO, avec quotas, car le coût par vidéo devient réel. Attention
+juridique : cloner la voix d'un créateur tiers pour un usage commercial
+demande un cadre (consentement/conditions d'utilisation) à valider.
