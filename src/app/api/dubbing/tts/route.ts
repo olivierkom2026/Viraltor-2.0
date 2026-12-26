@@ -5,6 +5,98 @@ export const maxDuration = 60;
 
 const GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts";
 
+const LANG_NAMES: Record<string, string> = {
+  fr: "French", en: "English", es: "Spanish", pt: "Portuguese", de: "German",
+  it: "Italian", ar: "Arabic", hi: "Hindi", zh: "Chinese", ja: "Japanese",
+  ko: "Korean", tr: "Turkish",
+};
+
+/**
+ * Lexique de prononciation : respelling phonétique des marques/noms propres
+ * fréquents, appliqué UNIQUEMENT au texte envoyé au synthétiseur
+ * (la légende affichée garde l'orthographe d'origine).
+ */
+const PRONUNCIATION_LEXICON: Record<string, Array<[RegExp, string]>> = {
+  fr: [
+    [/\bShopify\b/g, "Chopifaï"],
+    [/\bYouTube\b/g, "Youtoube"],
+    [/\bWhatsApp\b/g, "Ouatsap"],
+    [/\bInstagram\b/g, "Innstagramme"],
+    [/\bTikTok\b/g, "Tiktoke"],
+    [/\bChatGPT\b/g, "Tchate Jipiti"],
+    [/\bOpenAI\b/g, "Opeune Aille"],
+    [/\bPeak Design\b/g, "Pike Dizaïne"],
+    [/\bBuck Mason\b/g, "Beuk Méssone"],
+    [/\bTracksmith\b/g, "Traksmithe"],
+    [/\bWho Gives a Crap\b/g, "Hou Guivz e Crape"],
+    [/\be-?commerce\b/gi, "i-commerce"],
+    [/\bSaaS\b/g, "Sasse"],
+  ],
+  es: [
+    [/\bShopify\b/g, "Shopifai"],
+    [/\bYouTube\b/g, "Yutub"],
+    [/\bWhatsApp\b/g, "Uatsap"],
+  ],
+  pt: [
+    [/\bShopify\b/g, "Shopifai"],
+    [/\bYouTube\b/g, "Iutubi"],
+    [/\bWhatsApp\b/g, "Uatsapi"],
+  ],
+};
+
+function applyPronunciationLexicon(text: string, lang: string): string {
+  let out = text;
+  for (const [pattern, replacement] of PRONUNCIATION_LEXICON[lang] ?? []) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+/** Ponctuation naturelle pour la synthèse : respirations, fin de phrase claire. */
+function normalizeForSpeech(text: string): string {
+  let out = text
+    .replace(/\s+/g, " ")
+    .replace(/\.{3,}|…/g, ".")
+    .replace(/\s[-–—]\s/g, ", ")
+    .replace(/\s+([,.!?;:])/g, "$1")
+    .trim();
+  if (out && !/[.!?…]$/.test(out)) out += ".";
+  return out;
+}
+
+type VoiceDirection = {
+  tone?: string;
+  pace?: "calm" | "normal" | "energetic";
+  durationSec?: number;
+  lang: string;
+};
+
+/**
+ * Direction vocale transmise à Gemini TTS : c'est elle qui fait la différence
+ * entre une lecture « IA » plate et un doublage humain et professionnel.
+ */
+function buildGeminiPrompt(text: string, dir: VoiceDirection): string {
+  const langName = LANG_NAMES[dir.lang] ?? "French";
+  const paceText =
+    dir.pace === "calm"
+      ? "a calm, measured pace"
+      : dir.pace === "energetic"
+        ? "an energetic, upbeat pace"
+        : "a natural conversational pace";
+  const toneText = dir.tone?.trim() ? dir.tone.trim() : "warm and natural";
+  const durationText =
+    dir.durationSec && dir.durationSec > 0
+      ? ` Aim to finish in about ${Math.round(dir.durationSec)} seconds without rushing.`
+      : "";
+  return (
+    `You are a professional voice actor dubbing a video into ${langName}. ` +
+    `Speak like a real human: ${toneText} tone, ${paceText}, natural intonation, ` +
+    `small breaths at commas, emphasis on the key words, and a slight smile in the voice. ` +
+    `Never sound robotic or monotone.${durationText} ` +
+    `Read only the following transcript, exactly as written:\n\n${text}`
+  );
+}
+
 type NeuralVoiceSet = {
   maleAdult: string;
   maleYoung: string;
@@ -159,7 +251,8 @@ function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSamp
 
 async function synthesizeWithGemini(
   text: string,
-  voiceName: string
+  voiceName: string,
+  direction: VoiceDirection
 ): Promise<{ buffer: Buffer; contentType: string } | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
@@ -174,7 +267,7 @@ async function synthesizeWithGemini(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text }] }],
+          contents: [{ parts: [{ text: buildGeminiPrompt(text, direction) }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -214,12 +307,20 @@ async function synthesizeWithGemini(
 
 async function synthesizeWithNeuralEdge(
   text: string,
-  voiceName: string
+  voiceName: string,
+  direction: VoiceDirection
 ): Promise<Buffer | null> {
   try {
     const tts = new MsEdgeTTS();
     await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(text);
+    // Prosodie SSML : rythme et hauteur selon le profil du locuteur d'origine
+    const prosody =
+      direction.pace === "calm"
+        ? { rate: "-8%", pitch: "-2%" }
+        : direction.pace === "energetic"
+          ? { rate: "+6%", pitch: "+3%" }
+          : { rate: "-2%", pitch: "+0%" };
+    const { audioStream } = tts.toStream(text, prosody);
     const chunks: Buffer[] = [];
     for await (const chunk of audioStream) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -244,6 +345,8 @@ export async function POST(request: NextRequest) {
     gender?: "male" | "female";
     ageGroup?: "child" | "young_adult" | "adult" | "senior";
     pace?: "calm" | "normal" | "energetic";
+    tone?: string;
+    durationSec?: number;
     targetLang?: string;
   };
 
@@ -256,10 +359,20 @@ export async function POST(request: NextRequest) {
   }
 
   const lang = (body.targetLang || "fr").toLowerCase().slice(0, 2);
+  const spokenText = applyPronunciationLexicon(normalizeForSpeech(text), lang);
+  const direction: VoiceDirection = {
+    tone: typeof body.tone === "string" ? body.tone.slice(0, 80) : undefined,
+    pace: body.pace,
+    durationSec:
+      typeof body.durationSec === "number" && body.durationSec > 0
+        ? Math.min(60, body.durationSec)
+        : undefined,
+    lang,
+  };
 
   // 1) Tente Gemini TTS
   const geminiVoice = pickGeminiVoice(body.gender, body.ageGroup, body.pace);
-  const geminiRes = await synthesizeWithGemini(text, geminiVoice);
+  const geminiRes = await synthesizeWithGemini(spokenText, geminiVoice, direction);
   if (geminiRes) {
     return new NextResponse(new Uint8Array(geminiRes.buffer), {
       status: 200,
@@ -273,7 +386,7 @@ export async function POST(request: NextRequest) {
 
   // 2) Relais automatique illimité sur Voix Neurale HD adaptée (sexe + âge + langue)
   const neuralVoice = pickNeuralVoice(lang, body.gender, body.ageGroup);
-  const neuralBuf = await synthesizeWithNeuralEdge(text, neuralVoice);
+  const neuralBuf = await synthesizeWithNeuralEdge(spokenText, neuralVoice, direction);
   if (neuralBuf) {
     return new NextResponse(new Uint8Array(neuralBuf), {
       status: 200,

@@ -115,7 +115,29 @@ function sanitizeSpeechAlignedSegments(
     });
   }
 
-  return out;
+  // Fusionne les répliques trop courtes adjacentes (même voix, pause < 0,6 s,
+  // total <= 16 s) : des phrases plus longues sonnent plus humaines au TTS.
+  const merged: DubSegment[] = [];
+  for (const seg of out) {
+    const prev = merged[merged.length - 1];
+    const gap = prev ? seg.startSec - prev.endSec : Number.POSITIVE_INFINITY;
+    const combined = prev ? seg.endSec - prev.startSec : 0;
+    if (
+      prev &&
+      prev.gender === seg.gender &&
+      prev.ageGroup === seg.ageGroup &&
+      gap >= 0 &&
+      gap < 0.6 &&
+      combined <= 16 &&
+      seg.endSec - seg.startSec < 6
+    ) {
+      prev.endSec = seg.endSec;
+      prev.text = `${prev.text.replace(/[\s.]+$/, "")}, ${seg.text.charAt(0).toLowerCase()}${seg.text.slice(1)}`;
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  return merged;
 }
 
 /**
@@ -165,7 +187,7 @@ ${
    - "pace": "calm" | "normal" | "energetic"`
     : ""
 }
-2. Génère "segments" : les VRAIES prises de parole de la personne entre ${chunkStartSec}s et ${chunkEndSec}s (8 à 14 répliques courtes de 6 à 13 secondes chacune) traduites en ${langName} parlé 100 % naturel.
+2. Génère "segments" : les VRAIES prises de parole de la personne entre ${chunkStartSec}s et ${chunkEndSec}s (répliques de 8 à 16 secondes de préférence, phrases complètes) traduites en ${langName} parlé 100 % naturel, comme un vrai doublage professionnel : contractions naturelles, ponctuation expressive (virgules pour respirer, points pour marquer les idées), aucun style télégraphique. Garde l'orthographe d'origine des marques et noms propres. Écris les nombres et prix comme ils se prononcent.
 RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
 - "startSec" = la seconde EXACTE où la personne commence sa phrase dans la vidéo originale (au dixième près, ex. 3.5).
 - "endSec" = la seconde EXACTE où la personne s'arrête de parler ou fait une pause (ex. 11.2).

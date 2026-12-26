@@ -473,6 +473,7 @@ export function VideoWorkspaceModal({
             ageGroup: seg.ageGroup || profile?.ageGroup || "adult",
             tone: seg.tone || profile?.tone || "warm and natural",
             pace: profile?.pace || "normal",
+            durationSec: Math.max(1.5, seg.endSec - seg.startSec),
             targetLang: lang,
           }),
         });
