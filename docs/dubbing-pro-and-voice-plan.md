@@ -105,3 +105,39 @@ muxage ffmpeg (piste originale duckée selon le curseur + piste doublée)
 -> fichier vidéo téléchargeable. C'est là, et seulement là, que les deux
 curseurs de volume s'appliqueront au fichier final. À brancher derrière la
 barrière PRO avec quotas (coût de calcul/stockage réel).
+
+## Historique recherches + visionnage (26/12/2026)
+
+Demande d'Olivier : en plus de la Bibliothèque (solutions sauvegardées),
+voir les recherches faites et les vidéos/solutions sélectionnées, comme
+l'historique YouTube.
+
+État avant : bibliothèque locale (`viraltor.saved.v1`, 50 max) et simple
+liste de requêtes récentes en barre latérale (`viraltor.history.v1`,
+12 chaînes, sans date ni visionnage). Supabase ne stocke que des
+recherches anonymes côté serveur (`viraltor_searches`), pas d'historique
+utilisateur.
+
+Implémenté, 100 % local navigateur (aucun compte requis, données chez
+l'utilisateur) :
+- Recherches : requête, date/heure, nombre de solutions, relance en un
+  clic ; 50 max, déduplication avec remontée en tête
+  (`viraltor.history.searches.v2`, migration automatique depuis la v1).
+- Visionnage : vidéos ouvertes (miniature, titre, chaîne, durée, date
+  d'ouverture, langue de doublage), réouverture en un clic dans l'espace
+  vidéo ; 100 max, déduplication par vidéo
+  (`viraltor.history.watch.v2`).
+- Entrée « Historique » à côté de la Bibliothèque, sections Recherches /
+  Vidéos ouvertes, effacement par élément ou total, libellés dans les
+  12 langues de l'interface. Logique pure dans
+  `src/lib/viraltor/history.ts`, vérifiée par `scripts/verify-history.mjs`.
+
+Passage futur au compte utilisateur (documenté, non activé) : quand
+l'auth Supabase de la barrière PRO existera, créer
+`user_search_history` (user_id, query, result_count, lang, created_at) et
+`user_watch_history` (user_id, video_id, snapshot JSON, dub_lang,
+created_at), synchroniser à la connexion (fusion locale + serveur,
+déduplication par requête/vidéo, la plus récente gagne), RLS par
+utilisateur, et garder le local comme cache hors-ligne. Ne pas activer
+avant l'auth : sans compte, un historique serveur serait anonyme et
+non rattachable.

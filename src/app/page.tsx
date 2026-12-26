@@ -35,6 +35,7 @@ import {
   TrendingUp,
   Zap,
   Clock,
+  Trash2,
 } from "lucide-react";
 import { ViraltorLogo } from "@/components/ViraltorLogo";
 import { VideoWorkspaceModal } from "@/components/VideoWorkspaceModal";
@@ -49,6 +50,19 @@ import {
   translationCacheKey,
   type TranslatedFields,
 } from "@/lib/viraltor/translate";
+import {
+  LEGACY_HISTORY_KEY,
+  SEARCH_HISTORY_KEY,
+  WATCH_HISTORY_KEY,
+  addSearchHistory,
+  addWatchHistory,
+  parseSearchHistory,
+  parseWatchHistory,
+  removeSearchHistory,
+  removeWatchHistory,
+  type SearchHistoryEntry,
+  type WatchHistoryEntry,
+} from "@/lib/viraltor/history";
 
 const LANG_OPTIONS = [
   { code: "fr", label: "Français" },
@@ -107,13 +121,12 @@ const DOMAINS = [
 type ChannelAgeFilter = "all" | "established" | "rising" | "new";
 type RecencyFilter = "all" | "2y" | "90d";
 type SortMode = "score" | "velocity" | "approval" | "comments";
-type ViewMode = "explore" | "library";
+type ViewMode = "explore" | "library" | "history";
 
 function isWorldPrecursor(v: ViraltorVideoResult): boolean {
   return v.isTranslated && v.daysSincePublished <= 90 && v.viewsPerDay >= 1500;
 }
 
-const HISTORY_KEY = "viraltor.history.v1";
 const SAVED_KEY = "viraltor.saved.v1";
 
 function fmtNum(n: number): string {
@@ -149,8 +162,9 @@ export default function ViraltorWorkspacePage() {
   const [data, setData] = useState<ViraltorSearchResponse | null>(null);
   const [dark, setDark] = useState(false);
 
-  // Historique local + Bibliothèque (Favoris)
-  const [history, setHistory] = useState<string[]>([]);
+  // Historique local (recherches + visionnage) + Bibliothèque (Favoris)
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryEntry[]>([]);
   const [savedVideos, setSavedVideos] = useState<ViraltorVideoResult[]>([]);
   const [activeVideo, setActiveVideo] = useState<ViraltorVideoResult | null>(null);
 
@@ -165,8 +179,12 @@ export default function ViraltorWorkspacePage() {
     const detected = detectBrowserLang();
     if (detected) setUiLang(detected);
     try {
-      const h = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-      if (Array.isArray(h)) setHistory(h.slice(0, 12));
+      // Historique v2, avec migration de l'ancienne liste de requêtes v1
+      const searches = parseSearchHistory(
+        localStorage.getItem(SEARCH_HISTORY_KEY) ?? localStorage.getItem(LEGACY_HISTORY_KEY)
+      );
+      setSearchHistory(searches);
+      setWatchHistory(parseWatchHistory(localStorage.getItem(WATCH_HISTORY_KEY)));
       const s = JSON.parse(localStorage.getItem(SAVED_KEY) || "[]");
       if (Array.isArray(s)) setSavedVideos(s);
     } catch {
@@ -197,6 +215,61 @@ export default function ViraltorWorkspacePage() {
 
   function isVideoSaved(videoId: string): boolean {
     return savedVideos.some((v) => v.videoId === videoId);
+  }
+
+  function persistSearchHistory(next: SearchHistoryEntry[]) {
+    setSearchHistory(next);
+    try {
+      localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+    } catch {
+      // ignore (quota / navigation privée)
+    }
+  }
+
+  function persistWatchHistory(next: WatchHistoryEntry[]) {
+    setWatchHistory(next);
+    try {
+      localStorage.setItem(WATCH_HISTORY_KEY, JSON.stringify(next));
+    } catch {
+      // ignore (quota / navigation privée)
+    }
+  }
+
+  /** Ouvre une solution et l'enregistre dans l'historique de visionnage. */
+  function openVideo(video: ViraltorVideoResult) {
+    persistWatchHistory(
+      addWatchHistory(watchHistory, {
+        video,
+        at: Date.now(),
+        dubLang: selectedLang === "original" ? uiLang : selectedLang,
+        query: data?.query ?? (query.trim() || undefined),
+      })
+    );
+    setActiveVideo(video);
+  }
+
+  function clearHistory() {
+    persistSearchHistory([]);
+    persistWatchHistory([]);
+    try {
+      localStorage.removeItem(LEGACY_HISTORY_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
+  function fmtHistoryDate(at: number): string {
+    if (!at) return "";
+    try {
+      return new Intl.DateTimeFormat(uiLang, {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(new Date(at));
+    } catch {
+      return new Date(at).toLocaleString();
+    }
   }
 
   function resetSearch() {
@@ -233,6 +306,9 @@ export default function ViraltorWorkspacePage() {
       );
       setActiveVideo((prev) => (prev ? applyTranslations([prev], map, newLang)[0] : prev));
       setSavedVideos((prev) => applyTranslations(prev, map, newLang));
+      setWatchHistory((prev) =>
+        prev.map((e) => ({ ...e, video: applyTranslations([e.video], map, newLang)[0] }))
+      );
     };
 
     // 1) Ce qui est déjà en cache s'affiche immédiatement.
@@ -319,17 +395,6 @@ export default function ViraltorWorkspacePage() {
     setSortMode("score");
     setVisibleCount(12);
 
-    // Enregistre dans l'historique récent
-    setHistory((prev) => {
-      const next = [q, ...prev.filter((item) => item.toLowerCase() !== q.toLowerCase())].slice(0, 12);
-      try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-
     try {
       const effectiveLang = selectedLang === "original" ? uiLang : selectedLang;
       const res = await fetch("/api/search", {
@@ -341,7 +406,18 @@ export default function ViraltorWorkspacePage() {
       if (!res.ok) {
         throw new Error(json.message ?? "Impossible d'analyser les vidéos YouTube.");
       }
-      setData(json as ViraltorSearchResponse);
+      const response = json as ViraltorSearchResponse;
+      setData(response);
+      // Historique des recherches : requête, date, nombre de solutions
+      persistSearchHistory(
+        addSearchHistory(searchHistory, {
+          query: q,
+          at: Date.now(),
+          resultCount: response.results.length,
+          lang: effectiveLang,
+          worldwide,
+        })
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Une erreur est survenue.");
     } finally {
@@ -470,6 +546,28 @@ export default function ViraltorWorkspacePage() {
               </span>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setView("history");
+              setSidebarOpen(false);
+            }}
+            className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+              view === "history"
+                ? "bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#38BDF8]/15 dark:text-[#38BDF8]"
+                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2.5">
+              <History className="h-4 w-4" />
+              {t.navHistory}
+            </span>
+            {searchHistory.length + watchHistory.length > 0 && (
+              <span className="rounded-full bg-[#2563EB] px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                {searchHistory.length + watchHistory.length}
+              </span>
+            )}
+          </button>
         </nav>
 
         {/* Historique récent */}
@@ -477,20 +575,20 @@ export default function ViraltorWorkspacePage() {
           <p className="flex items-center gap-1.5 px-2 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
             <History className="h-3 w-3" /> {t.recentSearchesTitle}
           </p>
-          {history.length === 0 ? (
+          {searchHistory.length === 0 ? (
             <p className="mt-2 px-2 text-[11px] text-slate-400">
               {t.recentSearchesEmpty}
             </p>
           ) : (
             <ul className="mt-2 space-y-1">
-              {history.map((item) => (
-                <li key={item}>
+              {searchHistory.slice(0, 12).map((item) => (
+                <li key={item.query}>
                   <button
                     type="button"
-                    onClick={() => runSearch(item)}
+                    onClick={() => runSearch(item.query)}
                     className="w-full truncate rounded-xl px-2.5 py-1.5 text-left text-xs text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white"
                   >
-                    {item}
+                    {item.query}
                   </button>
                 </li>
               ))}
@@ -549,8 +647,155 @@ export default function ViraltorWorkspacePage() {
         </header>
 
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-20 pt-8 sm:px-6 lg:px-8">
-          {/* === VUE BIBLIOTHÈQUE === */}
-          {view === "library" ? (
+          {/* === VUE HISTORIQUE (recherches + visionnage, façon YouTube) === */}
+          {view === "history" ? (
+            <section className="space-y-8">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl font-extrabold text-slate-900 sm:text-3xl dark:text-white">
+                    {t.historyTitle}
+                  </h1>
+                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                    {t.historySubtitle}
+                  </p>
+                </div>
+                {(searchHistory.length > 0 || watchHistory.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={clearHistory}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-bold text-red-600 transition-colors hover:bg-red-500/20 dark:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t.historyClearAll}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="flex items-center gap-2 font-display text-base font-extrabold text-slate-900 dark:text-white">
+                  <Search className="h-4 w-4 text-[#2563EB]" />
+                  {t.historySearchesTitle}
+                </h2>
+                {searchHistory.length === 0 ? (
+                  <div className="glass-card p-8 text-center text-sm text-slate-500">
+                    {t.historySearchesEmpty}
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {searchHistory.map((item) => (
+                      <li
+                        key={item.query}
+                        className="glass-card flex items-center gap-3 p-3 transition-all hover:border-[#2563EB]/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => runSearch(item.query)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <span className="block truncate text-sm font-bold text-slate-900 dark:text-white">
+                            {item.query}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] text-slate-500 dark:text-slate-400">
+                            {[
+                              fmtHistoryDate(item.at),
+                              item.resultCount !== null
+                                ? `${item.resultCount} ${t.historySolutionsLabel}`
+                                : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t.historyRemove}
+                          title={t.historyRemove}
+                          onClick={() =>
+                            persistSearchHistory(removeSearchHistory(searchHistory, item.query))
+                          }
+                          className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-500/10 hover:text-red-500"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="flex items-center gap-2 font-display text-base font-extrabold text-slate-900 dark:text-white">
+                  <Play className="h-4 w-4 text-[#0EA5E9]" />
+                  {t.historyWatchTitle}
+                </h2>
+                {watchHistory.length === 0 ? (
+                  <div className="glass-card p-8 text-center text-sm text-slate-500">
+                    {t.historyWatchEmpty}
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {watchHistory.map((item) => (
+                      <li
+                        key={item.video.videoId}
+                        className="glass-card flex items-center gap-3 p-3 transition-all hover:border-[#2563EB]/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openVideo(item.video)}
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        >
+                          <span className="relative block aspect-video w-28 shrink-0 overflow-hidden rounded-xl bg-slate-200 sm:w-36 dark:bg-slate-800">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={item.video.thumbnailUrl}
+                              alt=""
+                              className="h-full w-full object-cover"
+                            />
+                            {item.video.durationLabel && (
+                              <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 py-0.5 font-mono text-[9px] font-semibold text-white">
+                                {item.video.durationLabel}
+                              </span>
+                            )}
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-bold text-slate-900 dark:text-white">
+                              {selectedLang === "original"
+                                ? item.video.originalTitle
+                                : item.video.translatedTitle || item.video.originalTitle}
+                            </span>
+                            <span className="mt-0.5 block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              {[
+                                item.video.channelTitle,
+                                fmtHistoryDate(item.at),
+                                item.dubLang
+                                  ? `${t.historyDubLangLabel} ${item.dubLang.toUpperCase()}`
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t.historyRemove}
+                          title={t.historyRemove}
+                          onClick={() =>
+                            persistWatchHistory(
+                              removeWatchHistory(watchHistory, item.video.videoId)
+                            )
+                          }
+                          className="shrink-0 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-500/10 hover:text-red-500"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          ) : view === "library" ? (
             <section className="space-y-5">
               <div className="flex items-center justify-between gap-4">
                 <div>
@@ -590,7 +835,7 @@ export default function ViraltorWorkspacePage() {
                       t={t}
                       isSaved={true}
                       showOriginal={Boolean(showOriginalMap[video.videoId])}
-                      onWatchHere={() => setActiveVideo(video)}
+                      onWatchHere={() => openVideo(video)}
                       onToggleSave={() => toggleSaveVideo(video)}
                       onToggleOriginal={() =>
                         setShowOriginalMap((prev) => ({
@@ -871,7 +1116,7 @@ export default function ViraltorWorkspacePage() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setActiveVideo(displayedResults[0])}
+                          onClick={() => openVideo(displayedResults[0])}
                           className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2.5 text-xs font-bold text-white shadow-md transition-opacity hover:opacity-95"
                         >
                           <Play className="h-3.5 w-3.5 fill-current" />
@@ -899,7 +1144,7 @@ export default function ViraltorWorkspacePage() {
                               ? !showOriginalMap[video.videoId]
                               : Boolean(showOriginalMap[video.videoId])
                           }
-                          onWatchHere={() => setActiveVideo(video)}
+                          onWatchHere={() => openVideo(video)}
                           onToggleSave={() => toggleSaveVideo(video)}
                           onToggleOriginal={() =>
                             setShowOriginalMap((prev) => ({
