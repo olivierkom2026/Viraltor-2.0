@@ -46,43 +46,50 @@ async function translateBatch(
   items: ItemToTranslate[],
   langName: string
 ): Promise<TranslatedItem[]> {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const collected = new Map<string, TranslatedItem>();
+  let pending = items;
+  // Jusqu'à 3 tentatives, en ne redemandant QUE les éléments manquants
+  // (retest live : 2/12 titres restés EN après « fin » de traduction —
+  // un lot partiellement réussi n'était jamais complété).
+  for (let attempt = 0; attempt < 3 && pending.length > 0; attempt++) {
     const ai = await callViraltorAI({
       system: `Tu es un traducteur professionnel multilingue pour Viraltor. Traduis OBLIGATOIREMENT les champs (translatedTitle, aiSummary, sentimentReason) de CHAQUE élément en ${langName}, de façon naturelle, fluide et fidèle. Même si le texte d'origine est dans une autre langue, la sortie DOIT être 100 % en ${langName}. Conserve exactement le même nombre d'éléments et les mêmes videoId, dans le même ordre.
 Réponds STRICTEMENT en JSON valide :
 {"items":[{"videoId":"...","translatedTitle":"...","aiSummary":"...","sentimentReason":"..."}]}`,
-      prompt: JSON.stringify(items),
+      prompt: JSON.stringify(pending),
       jsonMode: true,
       temperature: 0.15,
-      // ~450 tokens par élément (titre + résumé + avis) : dimensionné pour
-      // ne jamais tronquer le JSON d'un lot complet.
-      maxTokens: Math.min(6000, 600 + items.length * 450),
+      maxTokens: Math.min(6000, 600 + pending.length * 450),
     });
-    if (!ai?.text) continue;
-    try {
-      const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const parsed = JSON.parse(cleaned) as { items?: TranslatedItem[] };
-      const wanted = new Set(items.map((i) => i.videoId));
-      const byId = new Map(items.map((i) => [i.videoId, i]));
-      const valid = (parsed.items ?? []).filter(
-        (i) =>
-          i &&
-          wanted.has(i.videoId) &&
-          typeof i.translatedTitle === "string" &&
-          i.translatedTitle.trim() &&
-          // Résumé exigé aussi : sinon l'ancien résumé (autre langue)
-          // resterait affiché à côté du titre traduit.
-          (typeof i.aiSummary === "string" && i.aiSummary.trim()
-            ? true
-            : !byId.get(i.videoId)?.aiSummary?.trim())
-      );
-      if (valid.length > 0) return valid;
-    } catch {
-      // JSON tronqué/illisible : on réessaie une fois, puis le client
-      // réessaiera les éléments manquants de son côté.
+    if (ai?.text) {
+      try {
+        const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+        const parsed = JSON.parse(cleaned) as { items?: TranslatedItem[] };
+        const wanted = new Set(pending.map((i) => i.videoId));
+        const byId = new Map(pending.map((i) => [i.videoId, i]));
+        for (const i of parsed.items ?? []) {
+          if (
+            i &&
+            wanted.has(i.videoId) &&
+            typeof i.translatedTitle === "string" &&
+            i.translatedTitle.trim() &&
+            (typeof i.aiSummary === "string" && i.aiSummary.trim()
+              ? true
+              : !byId.get(i.videoId)?.aiSummary?.trim())
+          ) {
+            collected.set(i.videoId, i);
+          }
+        }
+      } catch {
+        // JSON tronqué/illisible : tentative suivante sur les manquants.
+      }
+    }
+    pending = pending.filter((i) => !collected.has(i.videoId));
+    if (pending.length > 0 && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
     }
   }
-  return [];
+  return Array.from(collected.values());
 }
 
 /**
