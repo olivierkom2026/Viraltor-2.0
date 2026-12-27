@@ -23,7 +23,29 @@ export type TranslatableResult = {
   aiSummary: string;
   sentimentReason: string;
   isTranslated: boolean;
+  translatedLang?: string;
 };
+
+/**
+ * Le badge « Traduit auto » ne doit s'afficher que si le titre affiché est
+ * RÉELLEMENT traduit dans la langue demandée (test live : badge présent
+ * dès le clic, sur des titres encore originaux ou dans l'ancienne langue
+ * pendant la progression).
+ */
+export function isTitleTranslated(
+  v: Pick<TranslatableResult, "originalTitle" | "translatedTitle" | "isTranslated" | "translatedLang">,
+  lang: string
+): boolean {
+  if (!v.isTranslated) return false;
+  if (!v.translatedTitle?.trim()) return false;
+  if (v.translatedTitle.trim().toLowerCase() === v.originalTitle.trim().toLowerCase()) {
+    return false;
+  }
+  if (v.translatedLang && v.translatedLang.toLowerCase().slice(0, 2) !== lang.toLowerCase().slice(0, 2)) {
+    return false;
+  }
+  return true;
+}
 
 /** Taille d'un lot envoyé à /api/translate (le serveur re-découpe au besoin). */
 export const TRANSLATE_CHUNK_SIZE = 12;
@@ -81,8 +103,9 @@ export function applyTranslations<T extends TranslatableResult>(
       aiSummary: tr.aiSummary || v.aiSummary,
       sentimentReason: tr.sentimentReason || v.sentimentReason,
       isTranslated:
-        v.originalLang.toLowerCase().slice(0, 2) !== lang.toLowerCase().slice(0, 2) ||
-        (tr.translatedTitle || "").toLowerCase() !== v.originalTitle.toLowerCase(),
+        (tr.translatedTitle || "").trim().toLowerCase() !==
+        v.originalTitle.trim().toLowerCase(),
+      translatedLang: lang.toLowerCase().slice(0, 2),
     };
   });
 }

@@ -46,6 +46,7 @@ import {
   TRANSLATE_PARALLEL_CHUNKS,
   applyTranslations,
   chunkArray,
+  isTitleTranslated,
   planTranslation,
   translationCacheKey,
   type TranslatedFields,
@@ -285,18 +286,43 @@ export default function ViraltorWorkspacePage() {
    *  avec cache par vidéo+langue et retry des échecs — jamais limité à une partie. */
   async function handleLanguageChange(newLang: string) {
     setSelectedLang(newLang);
-    const requestId = ++translateRequestRef.current;
     if (newLang === "original") {
       // Retour instantané aux titres originaux YouTube (0 ms, aucun appel API)
+      translateRequestRef.current += 1;
       setTranslating(false);
       setTranslateProgress(null);
       return;
     }
-
     setUiLang(newLang);
     if (!data || data.results.length === 0) return;
+    await translateResults(data.results, newLang);
+  }
 
-    const allResults = data.results;
+  /**
+   * Traduit TOUTES les solutions dans `newLang` : changement de langue,
+   * mais aussi nouvelle recherche lancée avec une langue déjà sélectionnée
+   * (test live : titres EN + badge alors que FR était choisi). Les
+   * résultats déjà traduits par la recherche alimentent le cache, seuls
+   * les manquants sont demandés. Titres, résumés IA et avis sont traduits
+   * ensemble, jamais un mélange de langues.
+   */
+  async function translateResults(allResults: ViraltorVideoResult[], newLang: string) {
+    const requestId = ++translateRequestRef.current;
+    for (const r of allResults) {
+      const key = translationCacheKey(r.videoId, newLang);
+      if (
+        !translationCacheRef.current.has(key) &&
+        (isTitleTranslated(r, newLang) || r.translatedLang === newLang) &&
+        r.aiSummary.trim()
+      ) {
+        translationCacheRef.current.set(key, {
+          videoId: r.videoId,
+          translatedTitle: r.translatedTitle,
+          aiSummary: r.aiSummary,
+          sentimentReason: r.sentimentReason,
+        });
+      }
+    }
     const { cached, missing } = planTranslation(allResults, translationCacheRef.current, newLang);
 
     const applyMap = (map: Map<string, TranslatedFields>) => {
@@ -335,7 +361,7 @@ export default function ViraltorWorkspacePage() {
               items: pending.map((v) => ({
                 videoId: v.videoId,
                 originalTitle: v.originalTitle,
-                aiSummary: v.aiSummary,
+                aiSummary: v.aiSummary.trim() ? v.aiSummary : v.originalTitle,
                 sentimentReason: v.sentimentReason,
               })),
             }),
@@ -343,7 +369,11 @@ export default function ViraltorWorkspacePage() {
           if (!res.ok && attempt === 0) continue;
           const json = (await res.json().catch(() => ({}))) as { items?: TranslatedFields[] };
           for (const item of json.items ?? []) {
-            if (item?.videoId && item.translatedTitle) map.set(item.videoId, item);
+            // Titre ET résumé exigés : sinon l'ancien résumé (autre langue)
+            // resterait affiché ; l'élément repart en retry ciblé.
+            if (item?.videoId && item.translatedTitle && item.aiSummary?.trim()) {
+              map.set(item.videoId, item);
+            }
           }
         } catch {
           // non bloquant : le retry ci-dessus couvre l'échec réseau ponctuel
@@ -408,6 +438,11 @@ export default function ViraltorWorkspacePage() {
       }
       const response = json as ViraltorSearchResponse;
       setData(response);
+      // Langue déjà sélectionnée : appliquer d'emblée à toutes les
+      // solutions (la recherche ne traduit en IA que le top analysé).
+      if (selectedLang !== "original" && response.results.length > 0) {
+        void translateResults(response.results, selectedLang);
+      }
       // Historique des recherches : requête, date, nombre de solutions
       persistSearchHistory(
         addSearchHistory(searchHistory, {
@@ -833,6 +868,7 @@ export default function ViraltorWorkspacePage() {
                       video={video}
                       rank={idx + 1}
                       t={t}
+                      displayLang={selectedLang}
                       isSaved={true}
                       showOriginal={Boolean(showOriginalMap[video.videoId])}
                       onWatchHere={() => openVideo(video)}
@@ -1106,9 +1142,10 @@ export default function ViraltorWorkspacePage() {
                             {t.verdictBadge} ({displayedResults[0].scores.total}/100)
                           </span>
                           <p className="mt-1 font-display text-sm font-extrabold text-slate-900 sm:text-base dark:text-white">
-                            {selectedLang === "original"
-                              ? displayedResults[0].originalTitle
-                              : displayedResults[0].translatedTitle}
+                            {selectedLang !== "original" &&
+                            isTitleTranslated(displayedResults[0], selectedLang)
+                              ? displayedResults[0].translatedTitle
+                              : displayedResults[0].originalTitle}
                           </p>
                           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                             {fmtNum(displayedResults[0].viewsPerDay)} {t.viewsPerDayUnit} · {displayedResults[0].likeRatioPct} % {t.positivePct} · {t.originLabel} {displayedResults[0].originalLang}
@@ -1138,6 +1175,7 @@ export default function ViraltorWorkspacePage() {
                           video={video}
                           rank={idx + 1}
                           t={t}
+                          displayLang={selectedLang}
                           isSaved={isVideoSaved(video.videoId)}
                           showOriginal={
                             selectedLang === "original"
@@ -1195,6 +1233,7 @@ function ResultCard({
   video,
   rank,
   t,
+  displayLang,
   isSaved,
   showOriginal,
   onWatchHere,
@@ -1204,6 +1243,7 @@ function ResultCard({
   video: ViraltorVideoResult;
   rank: number;
   t: ViraltorDict;
+  displayLang: string;
   isSaved: boolean;
   showOriginal: boolean;
   onWatchHere: () => void;
@@ -1282,7 +1322,7 @@ function ResultCard({
                       {t.precursorBadge}
                     </span>
                   )}
-                  {video.isTranslated && (
+                  {displayLang !== "original" && isTitleTranslated(video, displayLang) && (
                     <button
                       type="button"
                       onClick={onToggleOriginal}
@@ -1309,7 +1349,9 @@ function ResultCard({
                   onClick={onWatchHere}
                   className="text-left font-display text-base font-extrabold leading-snug text-slate-900 hover:text-[#2563EB] sm:text-lg dark:text-white dark:hover:text-[#38BDF8]"
                 >
-                  {showOriginal ? video.originalTitle : video.translatedTitle}
+                  {showOriginal || !isTitleTranslated(video, displayLang)
+                    ? video.originalTitle
+                    : video.translatedTitle}
                 </button>
               </div>
 

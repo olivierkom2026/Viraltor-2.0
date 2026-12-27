@@ -713,9 +713,12 @@ export async function runViraltorSearch(options: {
 
     const realLang = (ai?.detectedLang || v.queryLang || "en").toLowerCase().slice(0, 2);
     const translatedTitle = ai?.translatedTitle?.trim() || v.title;
+    // Honnête : seuls les résultats réellement analysés/traduits par l'IA
+    // (top 14) sont marqués traduits. Les autres gardent le titre original
+    // sans badge, et le client les traduit automatiquement à l'affichage
+    // quand une langue est sélectionnée.
     const isTranslated =
-      realLang !== targetLang ||
-      translatedTitle.toLowerCase() !== v.title.toLowerCase();
+      translatedTitle.trim().toLowerCase() !== v.title.trim().toLowerCase();
 
     return {
       videoId: v.videoId,
@@ -724,6 +727,7 @@ export async function runViraltorSearch(options: {
       translatedTitle,
       originalLang: realLang.toUpperCase(),
       isTranslated,
+      translatedLang: isTranslated ? targetLang : undefined,
       thumbnailUrl: v.thumbnailUrl,
       publishedAt: v.publishedAt,
       daysSincePublished: item.days,
@@ -740,10 +744,8 @@ export async function runViraltorSearch(options: {
       likeRatioPct,
       likeSource,
       sentiment,
-      sentimentReason:
-        ai?.sentimentReason ??
-        (v.commentCount > 0 ? `${v.commentCount.toLocaleString("fr-FR")} commentaires` : "—"),
-      aiSummary: ai?.aiSummary ?? v.title,
+      sentimentReason: ai?.sentimentReason ?? "—",
+      aiSummary: ai?.aiSummary ?? "",
       scores: {
         total,
         velocity: velocityScore,

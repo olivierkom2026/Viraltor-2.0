@@ -7,6 +7,8 @@ export type ViraltorVideoResult = {
   translatedTitle: string;
   originalLang: string;
   isTranslated: boolean;
+  /** Langue dans laquelle translatedTitle/aiSummary sont réellement écrits. */
+  translatedLang?: string;
   thumbnailUrl: string;
   publishedAt: string;
   daysSincePublished: number;

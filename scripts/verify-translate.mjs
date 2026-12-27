@@ -23,6 +23,7 @@ const {
   planTranslation,
   applyTranslations,
   translationCacheKey,
+  isTitleTranslated,
 } = await import(tmp);
 
 // 50 solutions comme un scan Viraltor complet
@@ -93,3 +94,35 @@ const results = Array.from({ length: 50 }, (_, i) => ({
 }
 
 console.log("verify-translate: OK (50/50 titres, lots, cache, déduplication)");
+
+// 4) Badge honnête : seulement si le titre est réellement traduit dans la langue
+{
+  const base = {
+    originalTitle: "Winning products",
+    translatedTitle: "Winning products",
+    isTranslated: true,
+    translatedLang: undefined,
+  };
+  assert.equal(isTitleTranslated(base, "fr"), false, "titre encore original : pas de badge");
+  assert.equal(
+    isTitleTranslated({ ...base, translatedTitle: "Produits gagnants", translatedLang: "fr" }, "fr"),
+    true
+  );
+  assert.equal(
+    isTitleTranslated({ ...base, translatedTitle: "Produits gagnants", translatedLang: "fr" }, "es"),
+    false,
+    "ancienne langue pendant la progression : pas de badge"
+  );
+  assert.equal(
+    isTitleTranslated({ ...base, translatedTitle: "Productos ganadores", translatedLang: "es" }, "es"),
+    true
+  );
+  const applied = applyTranslations(
+    [{ ...results[0], translatedLang: "fr" }],
+    new Map([[results[0].videoId, { videoId: results[0].videoId, translatedTitle: "Productos", aiSummary: "Resumen", sentimentReason: "Opinión" }]]),
+    "es"
+  );
+  assert.equal(applied[0].translatedLang, "es");
+  assert.equal(applied[0].aiSummary, "Resumen", "résumé retraduit avec le titre");
+}
+console.log("verify-translate: badge honnête + résumé retraduit OK");

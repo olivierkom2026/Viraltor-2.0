@@ -63,8 +63,18 @@ Réponds STRICTEMENT en JSON valide :
       const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
       const parsed = JSON.parse(cleaned) as { items?: TranslatedItem[] };
       const wanted = new Set(items.map((i) => i.videoId));
+      const byId = new Map(items.map((i) => [i.videoId, i]));
       const valid = (parsed.items ?? []).filter(
-        (i) => i && wanted.has(i.videoId) && typeof i.translatedTitle === "string" && i.translatedTitle.trim()
+        (i) =>
+          i &&
+          wanted.has(i.videoId) &&
+          typeof i.translatedTitle === "string" &&
+          i.translatedTitle.trim() &&
+          // Résumé exigé aussi : sinon l'ancien résumé (autre langue)
+          // resterait affiché à côté du titre traduit.
+          (typeof i.aiSummary === "string" && i.aiSummary.trim()
+            ? true
+            : !byId.get(i.videoId)?.aiSummary?.trim())
       );
       if (valid.length > 0) return valid;
     } catch {
