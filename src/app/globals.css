@@ -15,3 +15,19 @@
 .btn-viraltor {
   @apply inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-5 py-3 text-sm font-bold text-white shadow-[0_10px_25px_rgba(37,99,235,0.28)] transition-all hover:scale-[1.01] hover:shadow-[0_14px_30px_rgba(37,99,235,0.38)] disabled:opacity-50 disabled:hover:scale-100;
 }
+
+/* === Responsive téléphone (mobile-first, desktop inchangé) === */
+.safe-top { padding-top: env(safe-area-inset-top); }
+.safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+
+@media (max-width: 639px) {
+  /* Cibles tactiles >= 44px au pouce (boutons, chips, sélecteurs, onglets…) */
+  button, select { min-height: 44px; }
+  /* Anti-zoom automatique iOS au focus : 16px minimum sur les champs */
+  input, select, textarea { font-size: 16px !important; }
+  input[type="checkbox"] { width: 20px; height: 20px; }
+  /* Curseurs de volume faciles au pouce */
+  input[type="range"] { height: 44px; cursor: pointer; }
+  input[type="range"]::-webkit-slider-thumb { width: 28px; height: 28px; }
+  input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; }
+}

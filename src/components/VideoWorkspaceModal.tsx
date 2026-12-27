@@ -1339,16 +1339,16 @@ export function VideoWorkspaceModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-md sm:p-6"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-slate-950/75 backdrop-blur-md sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div
         dir={t.dir ?? "ltr"}
-        className="relative flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0B1120]"
+        className="safe-top safe-bottom relative flex h-[100dvh] w-full max-w-6xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[92dvh] sm:rounded-3xl sm:border sm:border-slate-200/80 dark:bg-[#0B1120] sm:dark:border-slate-800"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Barre haute */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5 dark:border-slate-800">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-2.5 py-0.5 font-mono text-[10px] font-bold text-white">
@@ -1382,7 +1382,7 @@ export function VideoWorkspaceModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#0EA5E9]/40 bg-[#0EA5E9]/10 px-2.5 py-1.5 text-xs font-bold text-[#0284C7] dark:text-[#38BDF8]">
+            <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#0EA5E9]/40 bg-[#0EA5E9]/10 px-2.5 py-2 text-base font-bold sm:min-h-0 sm:py-1.5 sm:text-xs text-[#0284C7] dark:text-[#38BDF8]">
               <Languages className="h-3.5 w-3.5" />
               <select
                 value={dubLang}
@@ -1449,7 +1449,7 @@ export function VideoWorkspaceModal({
                   <p className="mt-1 max-w-sm text-xs text-slate-300">
                     {dubStatusText}
                   </p>
-                  <div className="mt-4 h-2 w-64 overflow-hidden rounded-full bg-slate-800">
+                  <div className="mt-4 h-2 w-full max-w-64 overflow-hidden rounded-full bg-slate-800">
                     <div
                       className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] transition-all duration-500"
                       style={{ width: `${dubProgress}%` }}
@@ -1488,7 +1488,7 @@ export function VideoWorkspaceModal({
             )}
 
             {/* 3 scores Viraltor */}
-            <div className="mt-4 grid grid-cols-3 gap-2.5">
+            <div className="mt-4 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-3">
               <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
                 <p className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-500">
                   <Flame className="h-3 w-3 text-[#2563EB]" /> {t.velocityLabel}
@@ -1527,7 +1527,7 @@ export function VideoWorkspaceModal({
                 <button
                   type="button"
                   onClick={() => setActiveTab("study")}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-all ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-3 text-xs font-bold transition-all sm:min-h-0 sm:py-2 ${
                     activeTab === "study"
                       ? "bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] text-white shadow-sm"
                       : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
@@ -1539,7 +1539,7 @@ export function VideoWorkspaceModal({
                 <button
                   type="button"
                   onClick={() => setActiveTab("gemini")}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-all ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-3 text-xs font-bold transition-all sm:min-h-0 sm:py-2 ${
                     activeTab === "gemini"
                       ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
                       : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
@@ -1646,7 +1646,7 @@ export function VideoWorkspaceModal({
                           ? "Transcription IA Gemini en cours…"
                           : t.geminiPlaceholder
                     }
-                    className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-base text-slate-900 sm:min-h-0 sm:text-xs placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                   />
                   <button
                     type="button"
@@ -1654,7 +1654,7 @@ export function VideoWorkspaceModal({
                     disabled={asking || transcribingVoice}
                     title={recording ? "Arrêter et transcrire" : "Dicter ta question (Gemini Audio Pro)"}
                     aria-label={recording ? "Arrêter l'enregistrement" : "Enregistrer un message vocal"}
-                    className={`inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition-all ${
+                    className={`inline-flex h-11 min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border px-2.5 sm:h-9 sm:min-w-0 text-xs font-bold transition-all ${
                       recording
                         ? "animate-pulse border-red-500 bg-red-500 text-white shadow-md"
                         : "border-slate-200 bg-white text-slate-600 hover:border-[#2563EB]/50 hover:text-[#2563EB] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
@@ -1676,7 +1676,7 @@ export function VideoWorkspaceModal({
                   <button
                     type="submit"
                     disabled={asking || !question.trim()}
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] text-white shadow-sm transition-opacity hover:opacity-95 disabled:opacity-40"
+                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r sm:h-9 sm:w-9 from-[#2563EB] to-[#0EA5E9] text-white shadow-sm transition-opacity hover:opacity-95 disabled:opacity-40"
                     aria-label="Envoyer à Gemini"
                   >
                     {asking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -1704,7 +1704,7 @@ export function VideoWorkspaceModal({
                     type="button"
                     onClick={toggleSynchronizedDubbing}
                     disabled={dubLoading}
-                    className={`mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-md transition-all disabled:opacity-60 ${
+                    className={`mt-3 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-xs font-bold text-white sm:min-h-0 sm:py-2.5 shadow-md transition-all disabled:opacity-60 ${
                       dubActive
                         ? "bg-gradient-to-r from-emerald-600 to-teal-500 hover:opacity-95"
                         : "bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:opacity-95"
@@ -1729,7 +1729,7 @@ export function VideoWorkspaceModal({
                   </button>
 
                   {(dubActive || dubLoading) && (
-                    <div className="mt-3 grid grid-cols-2 gap-3">
+                    <div className="mt-3 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
                         🔊 Original · {origVolume} %
                         <input
@@ -1763,7 +1763,7 @@ export function VideoWorkspaceModal({
                       type="button"
                       onClick={exportDubbedAudio}
                       disabled={exportingDub || dubSegments.length === 0}
-                      className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-bold text-amber-700 transition-colors hover:bg-amber-500/20 disabled:opacity-60 dark:text-amber-300"
+                      className="mt-3 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-bold text-amber-700 transition-colors hover:bg-amber-500/20 disabled:opacity-60 dark:text-amber-300"
                     >
                       {exportingDub ? (
                         <>
