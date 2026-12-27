@@ -265,6 +265,8 @@ export function VideoWorkspaceModal({
   const dubActiveRef = useRef(false);
   const dubAbortRef = useRef(false);
   const dubRunRef = useRef(0);
+  // Pause de recalage pendant la préparation (jamais confondue avec une pause utilisateur)
+  const bufferingRef = useRef(false);
 
   function measureAudioDuration(url: string): Promise<number | null> {
     return new Promise((resolve) => {
@@ -482,6 +484,7 @@ export function VideoWorkspaceModal({
     playedSegsRef.current.clear();
     lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
     isSwitchingSegRef.current = false;
+    bufferingRef.current = false;
     lastTimeRef.current = 0;
     if (audioElRef.current) {
       audioElRef.current.pause();
@@ -554,6 +557,11 @@ export function VideoWorkspaceModal({
     return p;
   }
 
+  function segmentAudioCacheKey(seg: DubSegment): string {
+    const variant = voiceVariantForSegment(seg, speakerProfile?.speakers);
+    return `${video.videoId}:${dubLang}:${segmentKey(seg)}:${variant}`;
+  }
+
   // Boucle de synchronisation HAUTE PRÉCISION (100 ms) :
   // - Démarre pile à startSec
   // - S'arrête pile à endSec quand l'orateur fait une pause ou se tait
@@ -609,6 +617,17 @@ export function VideoWorkspaceModal({
         if (audioElRef.current && !audioElRef.current.paused) {
           audioElRef.current.pause();
         }
+        // Reprise alignée dès que la réplique attendue est prête.
+        if (bufferingRef.current) {
+          const nextSeg = dubSegments.find(
+            (seg) => seg.endSec > curTime && !playedSegsRef.current.has(segmentKey(seg))
+          );
+          if (!nextSeg || audioCacheRef.current.has(segmentAudioCacheKey(nextSeg))) {
+            bufferingRef.current = false;
+            setDubPreparingMore(false);
+            try { player.playVideo(); } catch { /* ignore */ }
+          }
+        }
         return;
       }
       if (state === 1 && audioElRef.current && audioElRef.current.paused && currentSegIdxRef.current >= 0) {
@@ -634,6 +653,33 @@ export function VideoWorkspaceModal({
           }
           currentSegIdxRef.current = -1;
           setCurrentCaption("");
+        }
+      }
+
+      // Segments déjà dépassés : abandonnés, jamais lus en retard.
+      for (const seg of dubSegments) {
+        if (seg.endSec < curTime - 0.3 && !playedSegsRef.current.has(segmentKey(seg))) {
+          playedSegsRef.current.add(segmentKey(seg));
+        }
+      }
+      // Recalage : si la prochaine réplique commence dans <1,2 s et que sa
+      // voix n'est pas prête, on met la vidéo en pause (annoncée par le
+      // statut de préparation) plutôt que de jouer texte/voix en retard.
+      const upcomingIdx = dubSegments.findIndex(
+        (seg) => seg.endSec > curTime && !playedSegsRef.current.has(segmentKey(seg))
+      );
+      if (upcomingIdx >= 0 && currentSegIdxRef.current === -1) {
+        const upcoming = dubSegments[upcomingIdx];
+        if (
+          upcoming.startSec <= curTime + 1.2 &&
+          !audioCacheRef.current.has(segmentAudioCacheKey(upcoming))
+        ) {
+          bufferingRef.current = true;
+          setDubPreparingMore(true);
+          setDubStatusText(`${t.dubPreparingTitle} (${dubLang.toUpperCase()})…`);
+          void getSegmentAudioUrl(upcomingIdx, dubSegments, speakerProfile, dubLang);
+          try { player.pauseVideo(); } catch { /* ignore */ }
+          return;
         }
       }
 
@@ -676,7 +722,10 @@ export function VideoWorkspaceModal({
         } catch {
           // ignore
         }
-        if (freshTime >= seg.endSec + 1.2) {
+        if (
+          freshTime >= seg.endSec + 1.2 ||
+          freshTime - seg.startSec > Math.min(3, (seg.endSec - seg.startSec) * 0.45)
+        ) {
           // Trop tard pour cette réplique : on ne la joue pas en retard,
           // la suivante prendra le relais à son timecode.
           currentSegIdxRef.current = -1;
@@ -745,6 +794,7 @@ export function VideoWorkspaceModal({
     setDubError(null);
     setDubProgress(0);
     setDubStatusText(`${t.dubPreparingTitle} (${lang.toUpperCase()})…`);
+    origVolumeRef.current = origVolume;
 
     let startPos = 0;
     try {
@@ -832,8 +882,18 @@ export function VideoWorkspaceModal({
       ) {
         consecutiveReady += 1;
       }
-      const enough = allSegments.length > 0 && consecutiveReady >= consecutiveNeeded;
-      if (!enough && !(scriptDone && okAudioCount > 0)) return;
+      // Avance suffisante : les répliques prêtes doivent couvrir ~18 s de
+      // parole à partir de la position, sinon la génération prend du
+      // retard sur l'image dès le démarrage (retest live).
+      let readyCoverageSec = 0;
+      for (let i = firstIdx; i < firstIdx + consecutiveReady && i < allSegments.length; i++) {
+        readyCoverageSec += Math.max(0, allSegments[i].endSec - Math.max(allSegments[i].startSec, startPos));
+      }
+      const enough =
+        allSegments.length > 0 &&
+        consecutiveReady >= consecutiveNeeded &&
+        (readyCoverageSec >= 18 || scriptDone);
+      if (!enough && !(scriptDone && consecutiveReady >= Math.min(2, consecutiveNeeded))) return;
       activated = true;
       setDubLoading(false);
       setDubPreparingMore(!scriptDone || readyCount < allSegments.length);
@@ -869,6 +929,20 @@ export function VideoWorkspaceModal({
 
     const ttsWorker = async () => {
       while (alive()) {
+        // Priorité dynamique : les segments proches de la position
+        // courante du lecteur passent devant (pas ceux déjà dépassés).
+        try {
+          const nowPos = ytPlayerRef.current?.getCurrentTime() ?? startPos;
+          if (nowPos > startPos + 20 && queue.length > 1) {
+            const startOf = (k: string) =>
+              allSegments.find((seg) => segmentKey(seg) === k)?.startSec ?? Number.POSITIVE_INFINITY;
+            queue.sort((a, b) => {
+              const da = startOf(a) < nowPos - 5 ? 1e9 : Math.abs(startOf(a) - nowPos);
+              const db = startOf(b) < nowPos - 5 ? 1e9 : Math.abs(startOf(b) - nowPos);
+              return da - db;
+            });
+          }
+        } catch { /* ignore */ }
         const key = queue.shift();
         if (key === undefined) {
           if (scriptDone) return;
@@ -1494,7 +1568,7 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  {t.dubActiveBanner} ({dubLang.toUpperCase()})
+                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · Original {origVolume} %
                   {dubPreparingMore && (
                     <span className="ml-2 normal-case tracking-normal text-slate-500 dark:text-slate-400">
                       · {dubStatusText} ({dubProgress} %)
@@ -1756,6 +1830,7 @@ export function VideoWorkspaceModal({
                           type="range"
                           min={0}
                           max={60}
+                          step={1}
                           value={origVolume}
                           onChange={(e) => setOrigVolume(Number(e.target.value))}
                           aria-label="Volume de l'audio original sous le doublage"
