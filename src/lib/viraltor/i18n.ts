@@ -80,6 +80,7 @@ export type ViraltorDict = {
   historyRemove: string;
   historySolutionsLabel: string;
   historyDubLangLabel: string;
+  historyEarlierLabel: string;
   darkMode: string;
   lightMode: string;
   originLabel: string;
@@ -207,6 +208,7 @@ const FR: ViraltorDict = {
   historyRemove: "Retirer",
   historySolutionsLabel: "solutions",
   historyDubLangLabel: "Doublage",
+  historyEarlierLabel: "Recherche antérieure",
   darkMode: "Mode sombre",
   lightMode: "Mode clair",
   originLabel: "Origine",
@@ -343,6 +345,7 @@ const EN: ViraltorDict = {
   historyRemove: "Remove",
   historySolutionsLabel: "solutions",
   historyDubLangLabel: "Dubbing",
+  historyEarlierLabel: "Earlier search",
   darkMode: "Dark mode",
   lightMode: "Light mode",
   originLabel: "Origin",
@@ -479,6 +482,7 @@ const ES: ViraltorDict = {
   historyRemove: "Quitar",
   historySolutionsLabel: "soluciones",
   historyDubLangLabel: "Doblaje",
+  historyEarlierLabel: "Búsqueda anterior",
   darkMode: "Modo oscuro",
   lightMode: "Modo claro",
   originLabel: "Origen",
@@ -615,6 +619,7 @@ const PT: ViraltorDict = {
   historyRemove: "Remover",
   historySolutionsLabel: "soluções",
   historyDubLangLabel: "Dublagem",
+  historyEarlierLabel: "Busca anterior",
   darkMode: "Modo escuro",
   lightMode: "Modo claro",
   originLabel: "Origem",
@@ -751,6 +756,7 @@ const DE: ViraltorDict = {
   historyRemove: "Entfernen",
   historySolutionsLabel: "Lösungen",
   historyDubLangLabel: "Synchronisation",
+  historyEarlierLabel: "Frühere Suche",
   darkMode: "Dunkelmodus",
   lightMode: "Hellmodus",
   originLabel: "Herkunft",
@@ -887,6 +893,7 @@ const IT: ViraltorDict = {
   historyRemove: "Rimuovi",
   historySolutionsLabel: "soluzioni",
   historyDubLangLabel: "Doppiaggio",
+  historyEarlierLabel: "Ricerca precedente",
   darkMode: "Modalità scura",
   lightMode: "Modalità chiara",
   originLabel: "Origine",
@@ -1023,6 +1030,7 @@ const AR: ViraltorDict = {
   historyRemove: "إزالة",
   historySolutionsLabel: "حلول",
   historyDubLangLabel: "الدبلجة",
+  historyEarlierLabel: "بحث سابق",
   darkMode: "الوضع الداكن",
   lightMode: "الوضع الفاتح",
   originLabel: "المصدر",
@@ -1159,6 +1167,7 @@ const HI: ViraltorDict = {
   historyRemove: "हटाएँ",
   historySolutionsLabel: "समाधान",
   historyDubLangLabel: "डबिंग",
+  historyEarlierLabel: "पहली खोज",
   darkMode: "डार्क मोड",
   lightMode: "लाइट मोड",
   originLabel: "स्रोत",
@@ -1295,6 +1304,7 @@ const ZH: ViraltorDict = {
   historyRemove: "移除",
   historySolutionsLabel: "个方案",
   historyDubLangLabel: "配音",
+  historyEarlierLabel: "较早的搜索",
   darkMode: "深色模式",
   lightMode: "浅色模式",
   originLabel: "来源语言",
@@ -1431,6 +1441,7 @@ const JA: ViraltorDict = {
   historyRemove: "削除",
   historySolutionsLabel: "件のソリューション",
   historyDubLangLabel: "吹き替え",
+  historyEarlierLabel: "以前の検索",
   darkMode: "ダークモード",
   lightMode: "ライトモード",
   originLabel: "元言語",
@@ -1567,6 +1578,7 @@ const KO: ViraltorDict = {
   historyRemove: "제거",
   historySolutionsLabel: "개 솔루션",
   historyDubLangLabel: "더빙",
+  historyEarlierLabel: "이전 검색",
   darkMode: "다크 모드",
   lightMode: "라이트 모드",
   originLabel: "원본 언어",
@@ -1703,6 +1715,7 @@ const TR: ViraltorDict = {
   historyRemove: "Kaldır",
   historySolutionsLabel: "çözüm",
   historyDubLangLabel: "Dublaj",
+  historyEarlierLabel: "Önceki arama",
   darkMode: "Karanlık mod",
   lightMode: "Aydınlık mod",
   originLabel: "Kaynak",

@@ -182,10 +182,20 @@ export default function ViraltorWorkspacePage() {
     if (detected) setUiLang(detected);
     try {
       // Historique v2, avec migration de l'ancienne liste de requêtes v1
+      const legacyRaw = localStorage.getItem(LEGACY_HISTORY_KEY);
       const searches = parseSearchHistory(
-        localStorage.getItem(SEARCH_HISTORY_KEY) ?? localStorage.getItem(LEGACY_HISTORY_KEY)
+        localStorage.getItem(SEARCH_HISTORY_KEY) ?? legacyRaw
       );
       setSearchHistory(searches);
+      if (legacyRaw && !localStorage.getItem(SEARCH_HISTORY_KEY)) {
+        // Migration définitive v1 -> v2 : les anciennes entrées gardent
+        // at=0/resultCount=null (affichées « recherche antérieure »),
+        // toutes les nouvelles portent date + nombre de solutions.
+        try {
+          localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(searches));
+          localStorage.removeItem(LEGACY_HISTORY_KEY);
+        } catch { /* ignore */ }
+      }
       setWatchHistory(parseWatchHistory(localStorage.getItem(WATCH_HISTORY_KEY)));
       const s = JSON.parse(localStorage.getItem(SAVED_KEY) || "[]");
       if (Array.isArray(s)) setSavedVideos(s);
@@ -750,7 +760,7 @@ export default function ViraltorWorkspacePage() {
                           </span>
                           <span className="mt-0.5 block text-[11px] text-slate-500 dark:text-slate-400">
                             {[
-                              fmtHistoryDate(item.at),
+                              item.at ? fmtHistoryDate(item.at) : t.historyEarlierLabel,
                               item.resultCount !== null
                                 ? `${item.resultCount} ${t.historySolutionsLabel}`
                                 : "",
@@ -819,7 +829,7 @@ export default function ViraltorWorkspacePage() {
                             <span className="mt-0.5 block truncate text-[11px] text-slate-500 dark:text-slate-400">
                               {[
                                 item.video.channelTitle,
-                                fmtHistoryDate(item.at),
+                                item.at ? fmtHistoryDate(item.at) : t.historyEarlierLabel,
                                 item.dubLang
                                   ? `${t.historyDubLangLabel} ${item.dubLang.toUpperCase()}`
                                   : "",
