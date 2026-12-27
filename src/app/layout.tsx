@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Plus_Jakarta_Sans, Fira_Code } from "next/font/google";
 import "./globals.css";
 
@@ -26,6 +26,20 @@ export const metadata: Metadata = {
   title: "Viraltor — Moteur de recherche IA des meilleures solutions YouTube",
   description:
     "Trouve les meilleurs tutoriels, cours et solutions sur YouTube dans le monde entier — classés par vélocité (vues/période), ratio likes/dislikes, sentiment IA des commentaires et traduction auto. by Olikartor.",
+  applicationName: "Viraltor",
+  appleWebApp: {
+    capable: true,
+    title: "Viraltor",
+    statusBarStyle: "black-translucent",
+  },
+};
+
+// Téléphone d'abord : viewport plein écran (safe areas iPhone) + couleur de thème.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#2563EB",
 };
 
 export default function RootLayout({
