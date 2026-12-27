@@ -35,6 +35,7 @@ import {
   prioritizeSegmentIndexes,
   segmentKey,
 } from "@/lib/viraltor/dub-playback";
+import { lockSegmentsToRegistry } from "@/lib/viraltor/speakers";
 import {
   dubExportFilename,
   encodeWavPcm16,
@@ -223,6 +224,9 @@ export function VideoWorkspaceModal({
   const segmentsByLangRef = useRef<
     Map<string, { segments: DubSegment[]; profile: SpeakerProfile | null }>
   >(new Map());
+  // Registre d'intervenants PARTAGÉ entre langues pour la même vidéo :
+  // détecté une fois, réutilisé tel quel (même nombre de voix FR/ES/…).
+  const sharedProfileRef = useRef<SpeakerProfile | null>(null);
   const [activeTab, setActiveTab] = useState<"gemini" | "study">("study");
   const [study, setStudy] = useState<StudyGuide | null>(null);
   const [loadingStudy, setLoadingStudy] = useState(true);
@@ -337,6 +341,7 @@ export function VideoWorkspaceModal({
     try {
       player.unMute();
       player.setVolume?.(prevVolumeRef.current ?? 100);
+      prevVolumeRef.current = null;
     } catch {
       // ignore
     }
@@ -743,7 +748,11 @@ export function VideoWorkspaceModal({
 
     let startPos = 0;
     try {
-      prevVolumeRef.current = ytPlayerRef.current?.getVolume?.() ?? 100;
+      // Ne pas écraser le volume d'origine mémorisé lors d'une relance
+      // (changement de langue / retry) où l'original est déjà ducké.
+      if (prevVolumeRef.current === null) {
+        prevVolumeRef.current = ytPlayerRef.current?.getVolume?.() ?? 100;
+      }
       startPos = ytPlayerRef.current?.getCurrentTime() ?? 0;
       ytPlayerRef.current?.pauseVideo();
     } catch {
@@ -756,10 +765,18 @@ export function VideoWorkspaceModal({
     const startedAt = Date.now();
 
     const cachedEntry = segmentsByLangRef.current.get(lang);
+    const sharedProfile = sharedProfileRef.current;
+    const registryLocked = Boolean(sharedProfile?.speakers?.length);
     let allSegments: DubSegment[] = normalizeSegmentsForPlayback(
-      cachedEntry?.segments ?? []
+      registryLocked
+        ? lockSegmentsToRegistry(cachedEntry?.segments ?? [], sharedProfile!.speakers!)
+        : cachedEntry?.segments ?? []
     );
-    let detectedProfile: SpeakerProfile | null = cachedEntry?.profile ?? null;
+    let detectedProfile: SpeakerProfile | null =
+      cachedEntry?.profile ?? sharedProfile ?? null;
+    if (registryLocked && detectedProfile) {
+      detectedProfile = { ...detectedProfile, speakers: sharedProfile!.speakers };
+    }
     let scriptDone = allSegments.length > 0;
     let activated = false;
     let readyCount = 0;
@@ -940,16 +957,28 @@ export function VideoWorkspaceModal({
           if (json.speakerProfile) {
             // Le registre des intervenants grandit au fil des tranches :
             // on garde toujours la version la plus récente (voix stables).
+            // Sauf registre verrouillé (hérité d'une autre langue) : même
+            // nombre de voix pour la même vidéo, quelle que soit la langue.
             detectedProfile = {
               ...json.speakerProfile,
-              speakers: json.speakers ?? json.speakerProfile.speakers,
+              speakers: registryLocked
+                ? sharedProfile!.speakers
+                : json.speakers ?? json.speakerProfile.speakers,
             };
+            if (!registryLocked && detectedProfile.speakers?.length) {
+              sharedProfileRef.current = detectedProfile;
+            }
             setSpeakerProfile(detectedProfile);
           }
           if (Array.isArray(json.segments) && json.segments.length > 0) {
             // Anti-répétition à la frontière de tranche : la dernière
             // réplique d'une tranche ne doit pas revenir en tête de la suivante.
-            const freshSegments = filterAdjacentDuplicates(allSegments, json.segments);
+            const freshSegments = filterAdjacentDuplicates(
+              allSegments,
+              registryLocked
+                ? lockSegmentsToRegistry(json.segments, sharedProfile!.speakers!)
+                : json.segments
+            );
             // Normalisation anti-répétition : doublons chevauchants du
             // script supprimés, ordre strict, aucun chevauchement.
             allSegments = normalizeSegmentsForPlayback([
@@ -977,6 +1006,9 @@ export function VideoWorkspaceModal({
         pace: "normal",
       };
       detectedProfile = finalProfile;
+      if (!registryLocked && finalProfile.speakers?.length) {
+        sharedProfileRef.current = finalProfile;
+      }
       setSpeakerProfile(finalProfile);
       segmentsByLangRef.current.set(lang, { segments: allSegments, profile: finalProfile });
       updateProgress();
@@ -1065,18 +1097,31 @@ export function VideoWorkspaceModal({
    */
   function handleSwitchDubLang(next: string) {
     if (next === dubLang) return;
+    const wasDubbing = dubActive || dubLoading;
     if (dubSegments.length > 0) {
       segmentsByLangRef.current.set(dubLang, {
         segments: dubSegments,
         profile: speakerProfile,
       });
     }
-    stopDubbing(true);
+    if (speakerProfile?.speakers?.length && !sharedProfileRef.current) {
+      sharedProfileRef.current = speakerProfile;
+    }
+    // Ducking MAINTENU pendant la préparation : pas de retour brutal de
+    // l'original plein volume (test live FR->ES).
+    stopDubbing(false);
+    if (wasDubbing) applyDucking();
     setDubLang(next);
+    dubLangRef.current = next;
     const cached = segmentsByLangRef.current.get(next);
     setDubSegments(cached?.segments ?? []);
-    setSpeakerProfile(cached?.profile ?? null);
+    setSpeakerProfile(cached?.profile ?? sharedProfileRef.current);
     setDubError(null);
+    // Relance automatique dans la nouvelle langue, à la position courante :
+    // l'utilisateur n'a pas à recliquer « Doubler ».
+    if (wasDubbing) {
+      void startDubbing(next, 0);
+    }
   }
 
   function toggleAudioSummary() {
@@ -1312,7 +1357,7 @@ export function VideoWorkspaceModal({
               <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 {t.originLabel} : {video.originalLang}
               </span>
-              {dubActive && (
+              {(dubActive || dubLoading) && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
                   <VolumeX className="h-3 w-3" /> Doublage {dubLang.toUpperCase()}
                   {speakerProfile

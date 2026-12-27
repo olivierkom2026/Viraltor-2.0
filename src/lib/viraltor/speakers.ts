@@ -200,3 +200,27 @@ export function describeRegistryForPrompt(registry: Speaker[]): string {
   );
   return `Intervenants déjà identifiés dans les tranches précédentes (RÉUTILISE le même identifiant quand la même voix réapparaît, même après plusieurs minutes) :\n${lines.join("\n")}`;
 }
+
+/**
+ * Verrouille des segments sur un registre d'intervenants déjà établi pour
+ * la même vidéo (ex. registre détecté en doublage FR, réutilisé en ES) :
+ * tout segment référençant un intervenant inconnu est rattaché à
+ * l'intervenant le plus proche (sexe/âge) du registre. Le nombre de voix
+ * reste donc identique d'une langue à l'autre pour la même vidéo
+ * (test live : 6 voix FR devenues 8 voix ES).
+ */
+export function lockSegmentsToRegistry<
+  T extends { speakerId?: string; gender?: Gender; ageGroup?: AgeGroup }
+>(segments: T[], registry: Speaker[]): T[] {
+  if (registry.length === 0) return segments;
+  const known = new Set(registry.map((s) => s.id));
+  return segments.map((seg) => {
+    if (seg.speakerId && known.has(seg.speakerId)) return seg;
+    const closest = closestSpeaker(
+      registry,
+      validGender(seg.gender),
+      validAgeGroup(seg.ageGroup)
+    );
+    return closest ? { ...seg, speakerId: closest.id } : seg;
+  });
+}

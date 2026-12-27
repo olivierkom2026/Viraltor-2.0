@@ -24,6 +24,7 @@ const {
   normalizeSpeakerId,
   resolveSegmentSpeaker,
   voiceVariantFor,
+  lockSegmentsToRegistry,
 } = await import(tmp);
 
 const fallback = { gender: "male", ageGroup: "adult", tone: "warm", pace: "normal" };
@@ -107,4 +108,22 @@ const fallback = { gender: "male", ageGroup: "adult", tone: "warm", pace: "norma
   assert.equal(reg[1].ageGroup, "adult");
 }
 
-console.log("verify-speakers: OK (mono, dialogue F/H, multi-âges, variantes, registre borné)");
+// 7. Registre partagé entre langues : même nombre de voix FR -> ES
+{
+  const registryFr = normalizeSpeakers([
+    { id: "S1", gender: "female", ageGroup: "adult" },
+    { id: "S2", gender: "male", ageGroup: "adult" },
+    { id: "S3", gender: "male", ageGroup: "senior" },
+  ]);
+  const segmentsEs = [
+    { speakerId: "S1", gender: "female", ageGroup: "adult" },
+    { speakerId: "S7", gender: "male", ageGroup: "adult" },
+    { speakerId: "S8", gender: "male", ageGroup: "senior" },
+    { speakerId: undefined, gender: "female", ageGroup: "adult" },
+  ];
+  const locked = lockSegmentsToRegistry(segmentsEs, registryFr);
+  assert.deepEqual(locked.map((x) => x.speakerId), ["S1", "S2", "S3", "S1"]);
+  assert.equal(new Set(locked.map((x) => x.speakerId)).size, 3);
+}
+
+console.log("verify-speakers: OK (mono, dialogue F/H, multi-âges, variantes, registre borné, registre partagé entre langues)");
