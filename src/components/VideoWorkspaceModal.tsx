@@ -778,6 +778,7 @@ export function VideoWorkspaceModal({
       detectedProfile = { ...detectedProfile, speakers: sharedProfile!.speakers };
     }
     let scriptDone = allSegments.length > 0;
+    let noSpeechChunks = 0;
     let activated = false;
     let readyCount = 0;
     let okAudioCount = 0;
@@ -953,7 +954,14 @@ export function VideoWorkspaceModal({
             segments?: DubSegment[];
             speakerProfile?: SpeakerProfile;
             speakers?: DubSpeaker[];
+            noSpeech?: boolean;
           };
+          if (json.noSpeech) {
+            // Tranche sans parole (musique seule…) : on continue les
+            // autres tranches, sans faux badge ni faux doublage.
+            noSpeechChunks += 1;
+            continue;
+          }
           if (json.speakerProfile) {
             // Le registre des intervenants grandit au fil des tranches :
             // on garde toujours la version la plus récente (voix stables).
@@ -996,6 +1004,18 @@ export function VideoWorkspaceModal({
       }
       scriptDone = true;
       if (!alive()) return;
+      if (allSegments.length === 0 && noSpeechChunks > 0) {
+        // Aucune parole dans toute la vidéo : message honnête, pas de
+        // doublage fantôme, volume d'origine restauré, pas de retry.
+        setDubSegments([]);
+        setSpeakerProfile(null);
+        setDubError(t.dubNoSpeechMsg);
+        setDubLoading(false);
+        setDubPreparingMore(false);
+        restoreOriginalVolume();
+        await Promise.all(workers);
+        return;
+      }
       if (allSegments.length === 0) throw new Error(t.dubErrorMsg);
 
       const finalProfile: SpeakerProfile = detectedProfile ?? {

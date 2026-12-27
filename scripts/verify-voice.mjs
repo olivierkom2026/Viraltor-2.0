@@ -19,7 +19,7 @@ async function loadLib(name) {
   writeFileSync(tmp, outputText);
   return import(tmp);
 }
-const { dedupeRepeatedPhrases, isNearDuplicateText, filterAdjacentDuplicates } =
+const { dedupeRepeatedPhrases, isNearDuplicateText, filterAdjacentDuplicates, isGenericDubText, filterGenericSegments } =
   await loadLib("voice-text");
 const { normalizePcm16 } = await loadLib("audio-normalize");
 
@@ -70,4 +70,19 @@ assert.ok(!isNearDuplicateText("Voici le secret du succès", "Passons maintenant
   assert.deepEqual([...normalizePcm16(silence)], [...silence]);
 }
 
-console.log("verify-voice: OK (anti-répétition, frontière de tranche, normalisation douce)");
+// 6) Segments génériques/inventés rejetés, vraie parole conservée
+{
+  assert.ok(isGenericDubText("[Musique]"));
+  assert.ok(isGenericDubText("(applaudissements)"));
+  assert.ok(isGenericDubText("Dans cette partie, il explique les points importants."));
+  assert.ok(isGenericDubText("En esta parte, el presentador explica el tema."));
+  assert.ok(isGenericDubText("Continuons la vidéo avec la suite."));
+  assert.ok(!isGenericDubText("Je gagne ma vie en vendant des produits sur internet."));
+  assert.ok(!isGenericDubText("Non, je ne suis pas d'accord avec toi."));
+  const kept = filterGenericSegments([
+    { text: "[Musique]" },
+    { text: "Bienvenue, aujourd'hui on parle d'argent." },
+  ]);
+  assert.equal(kept.length, 1);
+}
+console.log("verify-voice: OK (anti-répétition, frontière de tranche, normalisation douce, rejet générique/no-speech)");

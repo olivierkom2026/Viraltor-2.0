@@ -6,7 +6,12 @@ import {
   resolveSegmentSpeaker,
   type Speaker,
 } from "@/lib/viraltor/speakers";
-import { dedupeRepeatedPhrases, isNearDuplicateText } from "@/lib/viraltor/voice-text";
+import {
+  dedupeRepeatedPhrases,
+  filterGenericSegments,
+  isGenericDubText,
+  isNearDuplicateText,
+} from "@/lib/viraltor/voice-text";
 
 export const maxDuration = 60;
 
@@ -85,7 +90,9 @@ function sanitizeSpeechAlignedSegments(
       (s) =>
         typeof s.startSec === "number" &&
         typeof s.text === "string" &&
-        s.text.trim().length > 2
+        s.text.trim().length > 2 &&
+        // Rejet des segments génériques/inventés (musique seule, remplissage)
+        !isGenericDubText(s.text)
     )
     .sort((a, b) => (a.startSec as number) - (b.startSec as number));
 
@@ -208,6 +215,7 @@ export async function POST(request: NextRequest) {
   const registry: Speaker[] = normalizeSpeakers(
     body.speakers ?? body.speakerProfile?.speakers
   );
+  const initialRegistryLength = registry.length;
 
   const system = `Tu es un ingénieur de synchronisation et doublage cinéma pour Viraltor.
 Écoute AVEC PRÉCISION l'audio de cette vidéo YouTube uniquement entre ${fmtSec(chunkStartSec)} (${chunkStartSec}s) et ${fmtSec(chunkEndSec)} (${chunkEndSec}s).
@@ -229,6 +237,10 @@ ${describeRegistryForPrompt(registry)}
 - Coupe le segment à chaque changement d'intervenant, même pour une réplique courte (question/réponse, interruption) : ne mélange JAMAIS deux personnes dans un même segment. En cas de chevauchement bref, attribue le segment à la voix dominante.
 - Chaque segment porte "speakerId", "gender", "ageGroup", "tone" (court, en anglais) et "pace" de SON intervenant.
 2. Génère "segments" : les VRAIES prises de parole de la personne entre ${chunkStartSec}s et ${chunkEndSec}s (répliques de 8 à 16 secondes de préférence, phrases complètes) traduites en ${langName} parlé 100 % naturel, comme un vrai doublage professionnel : contractions naturelles, ponctuation expressive (virgules pour respirer, points pour marquer les idées), aucun style télégraphique. Garde l'orthographe d'origine des marques et noms propres. Écris les nombres et prix comme ils se prononcent.
+FIDÉLITÉ STRICTE (prioritaire sur la couverture) :
+- Traduis UNIQUEMENT les paroles réellement entendues, mot pour mot dans l'esprit. INTERDIT d'inventer, compléter, résumer ou ajouter une phrase de remplissage (« dans cette partie, il explique… », « continuons la vidéo »…) qui n'a pas été prononcée.
+- Passage inaudible, couvert par la musique ou incompréhensible : OMETS le segment (silence) plutôt que d'inventer.
+- Si la tranche ne contient AUCUNE parole humaine (musique seule, bruit, applaudissements, silence) : réponds "noSpeech": true, "segments": [] et "speakers": [] — n'invente ni intervenant ni réplique.
 RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
 - "startSec" = la seconde EXACTE où la personne commence sa phrase dans la vidéo originale (au dixième près, ex. 3.5).
 - "endSec" = la seconde EXACTE où la personne s'arrête de parler ou fait une pause (ex. 11.2).
@@ -238,7 +250,7 @@ RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
 - COUVERTURE COMPLÈTE : couvre TOUTES les prises de parole de la tranche, y compris la toute première phrase dès ${chunkStartSec}s (même courte, même pendant une intro) et les répliques courtes de dialogue. Ne saute aucune parole audible : un trou sans segment = original non doublé entendu par l'utilisateur.
 - Aucun segment ne doit en chevaucher un autre : un seul segment par passage de parole, timecodes strictement croissants.
 Réponds STRICTEMENT en JSON valide :
-{"speakerProfile":{"primaryGender":"male","ageGroup":"adult","multiSpeaker":false,"tone":"warm","pace":"normal"},"speakers":[{"id":"S1","gender":"male","ageGroup":"adult","tone":"warm","pace":"normal","role":"presenter"}],"segments":[{"startSec":${chunkStartSec},"endSec":${Math.min(
+{"noSpeech":false,"speakerProfile":{"primaryGender":"male","ageGroup":"adult","multiSpeaker":false,"tone":"warm","pace":"normal"},"speakers":[{"id":"S1","gender":"male","ageGroup":"adult","tone":"warm","pace":"normal","role":"presenter"}],"segments":[{"startSec":${chunkStartSec},"endSec":${Math.min(
     chunkEndSec,
     chunkStartSec + 9
   )},"speakerId":"S1","gender":"male","ageGroup":"adult","tone":"warm","pace":"normal","text":"..."}]}`;
@@ -271,6 +283,7 @@ Réponds STRICTEMENT en JSON valide :
       try {
         const cleaned = ai.text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
         const parsed = JSON.parse(cleaned) as {
+          noSpeech?: boolean;
           speakerProfile?: Partial<SpeakerProfile>;
           speakers?: Speaker[];
           segments?: Array<Partial<DubSegment> & { role?: string }>;
@@ -294,13 +307,31 @@ Réponds STRICTEMENT en JSON valide :
                 : "normal",
           };
         }
+        const rawSegments = parsed.segments ?? [];
         const segments = sanitizeSpeechAlignedSegments(
-          parsed.segments ?? [],
+          rawSegments,
           chunkStartSec,
           chunkEndSec,
           profile,
           registry
         );
+        // Aucune parole (déclarée par le modèle, ou tous les segments
+        // rejetés comme génériques) : réponse honnête 200, pas de faux
+        // doublage. Un retry a déjà eu lieu si le modèle avait inventé.
+        if ((parsed.noSpeech === true && segments.length === 0) || (segments.length === 0 && attempt === 1)) {
+          return NextResponse.json({
+            totalDurationSec,
+            chunkStartSec,
+            chunkEndSec,
+            noSpeech: true,
+            speakerProfile: {
+              ...profile,
+              speakers: registry.slice(0, initialRegistryLength),
+            },
+            speakers: registry.slice(0, initialRegistryLength),
+            segments: [],
+          });
+        }
         if (segments.length > 0) {
           profile = {
             ...profile,
@@ -311,6 +342,13 @@ Réponds STRICTEMENT en JSON valide :
             totalDurationSec,
             chunkStartSec,
             chunkEndSec,
+            noSpeech: false,
+            coverage:
+              Math.round(
+                (segments.reduce((acc, seg) => acc + (seg.endSec - seg.startSec), 0) /
+                  Math.max(1, chunkEndSec - chunkStartSec)) *
+                  100
+              ) / 100,
             speakerProfile: profile,
             speakers: registry,
             segments,

@@ -107,6 +107,7 @@ export type ViraltorDict = {
   dubPreparingTitle: string;
   dubActiveBanner: string;
   dubErrorMsg: string;
+  dubNoSpeechMsg: string;
   dubCancelBtn: string;
   generatingStudy: string;
   keyTakeawaysTitle: string;
@@ -231,6 +232,7 @@ const FR: ViraltorDict = {
   dubPreparingTitle: "Préparation du doublage studio",
   dubActiveBanner: "Doublage actif · Original baissé sous la voix",
   dubErrorMsg: "Impossible de préparer le doublage sur cette vidéo pour le moment. Réessaie.",
+  dubNoSpeechMsg: "Aucune parole détectée dans cette vidéo : il n'y a rien à doubler.",
   dubCancelBtn: "Annuler",
   generatingStudy: "Gemini génère ta fiche IA…",
   keyTakeawaysTitle: "Points clés à retenir",
@@ -364,6 +366,7 @@ const EN: ViraltorDict = {
   dubPreparingTitle: "Preparing studio dubbing",
   dubActiveBanner: "Dubbing active · Original lowered under the voice",
   dubErrorMsg: "Unable to prepare dubbing for this video right now. Please try again.",
+  dubNoSpeechMsg: "No speech detected in this video: there is nothing to dub.",
   dubCancelBtn: "Cancel",
   generatingStudy: "Gemini is generating your study guide…",
   keyTakeawaysTitle: "Key takeaways",
@@ -497,6 +500,7 @@ const ES: ViraltorDict = {
   dubPreparingTitle: "Preparando doblaje de estudio",
   dubActiveBanner: "Doblaje activo · Original bajo la voz",
   dubErrorMsg: "No se pudo preparar el doblaje de este video ahora. Inténtalo de nuevo.",
+  dubNoSpeechMsg: "No se detectó ninguna voz en este video: no hay nada que doblar.",
   dubCancelBtn: "Cancelar",
   generatingStudy: "Gemini está generando tu guía IA…",
   keyTakeawaysTitle: "Puntos clave",
@@ -630,6 +634,7 @@ const PT: ViraltorDict = {
   dubPreparingTitle: "Preparando dublagem de estúdio",
   dubActiveBanner: "Dublagem ativa · Original sob a voz",
   dubErrorMsg: "Não foi possível preparar a dublagem deste vídeo agora. Tente novamente.",
+  dubNoSpeechMsg: "Nenhuma fala detectada neste vídeo: não há nada para dublar.",
   dubCancelBtn: "Cancelar",
   generatingStudy: "O Gemini está gerando seu resumo IA…",
   keyTakeawaysTitle: "Pontos-chave",
@@ -763,6 +768,7 @@ const DE: ViraltorDict = {
   dubPreparingTitle: "Studio-Synchronisation wird vorbereitet",
   dubActiveBanner: "Synchronisation aktiv · Originalton leise unter der Stimme",
   dubErrorMsg: "Synchronisation für dieses Video derzeit nicht möglich. Bitte erneut versuchen.",
+  dubNoSpeechMsg: "Keine Sprache in diesem Video erkannt: Es gibt nichts zu synchronisieren.",
   dubCancelBtn: "Abbrechen",
   generatingStudy: "Gemini erstellt deine KI-Notizen…",
   keyTakeawaysTitle: "Wichtigste Erkenntnisse",
@@ -896,6 +902,7 @@ const IT: ViraltorDict = {
   dubPreparingTitle: "Preparazione doppiaggio studio",
   dubActiveBanner: "Doppiaggio attivo · Originale sotto la voce",
   dubErrorMsg: "Impossibile preparare il doppiaggio per questo video ora. Riprova.",
+  dubNoSpeechMsg: "Nessun parlato rilevato in questo video: non c'è nulla da doppiare.",
   dubCancelBtn: "Annulla",
   generatingStudy: "Gemini sta generando la scheda IA…",
   keyTakeawaysTitle: "Punti chiave",
@@ -1029,6 +1036,7 @@ const AR: ViraltorDict = {
   dubPreparingTitle: "جاري تحضير الدبلجة الاحترافية",
   dubActiveBanner: "الدبلجة مفعّلة · الصوت الأصلي مكتوم",
   dubErrorMsg: "تعذر تحضير الدبلجة لهذا الفيديو حالياً. يرجى المحاولة مرة أخرى.",
+  dubNoSpeechMsg: "لم يتم اكتشاف أي كلام في هذا الفيديو: لا يوجد ما تتم دبلجته.",
   dubCancelBtn: "إلغاء",
   generatingStudy: "يقوم Gemini بإعداد الملخص الذكي…",
   keyTakeawaysTitle: "أهم النقاط المستفادة",
@@ -1162,6 +1170,7 @@ const HI: ViraltorDict = {
   dubPreparingTitle: "स्टूडियो डबिंग तैयार हो रही है",
   dubActiveBanner: "डबिंग सक्रिय · मूल ऑडियो म्यूट",
   dubErrorMsg: "अभी इस वीडियो के लिए डबिंग तैयार नहीं हो सकी। पुनः प्रयास करें।",
+  dubNoSpeechMsg: "इस वीडियो में कोई आवाज़ नहीं मिली: डब करने के लिए कुछ नहीं है।",
   dubCancelBtn: "रद्द करें",
   generatingStudy: "Gemini आपकी AI गाइड बना रहा है…",
   keyTakeawaysTitle: "मुख्य बातें",
@@ -1295,6 +1304,7 @@ const ZH: ViraltorDict = {
   dubPreparingTitle: "正在准备演播室级配音",
   dubActiveBanner: "AI 配音已开启 · 原声已静音",
   dubErrorMsg: "暂时无法为此视频准备配音，请稍后重试。",
+  dubNoSpeechMsg: "此视频中未检测到说话声：没有需要配音的内容。",
   dubCancelBtn: "取消",
   generatingStudy: "Gemini 正在生成 AI 学习笔记…",
   keyTakeawaysTitle: "核心要点",
@@ -1428,6 +1438,7 @@ const JA: ViraltorDict = {
   dubPreparingTitle: "スタジオ吹き替えを準備中",
   dubActiveBanner: "吹き替え有効 · 元音声ミュート",
   dubErrorMsg: "現在この動画の吹き替えを準備できません。もう一度お試しください。",
+  dubNoSpeechMsg: "この動画では音声が検出されませんでした。吹き替えする内容がありません。",
   dubCancelBtn: "キャンセル",
   generatingStudy: "GeminiがAI学習ノートを作成中…",
   keyTakeawaysTitle: "重要ポイント",
@@ -1561,6 +1572,7 @@ const KO: ViraltorDict = {
   dubPreparingTitle: "스튜디오 더빙 준비 중",
   dubActiveBanner: "더빙 활성 · 원본 오디오 음소거",
   dubErrorMsg: "현재 이 영상의 더빙을 준비할 수 없습니다. 다시 시도해 주세요.",
+  dubNoSpeechMsg: "이 영상에서는 음성이 감지되지 않았습니다. 더빙할 내용이 없습니다.",
   dubCancelBtn: "취소",
   generatingStudy: "Gemini가 AI 학습 노트를 생성 중입니다…",
   keyTakeawaysTitle: "핵심 요약",
@@ -1694,6 +1706,7 @@ const TR: ViraltorDict = {
   dubPreparingTitle: "Stüdyo dublaj hazırlanıyor",
   dubActiveBanner: "Dublaj aktif · Orijinal ses kısık",
   dubErrorMsg: "Şu anda bu video için dublaj hazırlanamadı. Tekrar deneyin.",
+  dubNoSpeechMsg: "Bu videoda konuşma algılanmadı: dublaj yapılacak bir şey yok.",
   dubCancelBtn: "İptal",
   generatingStudy: "Gemini YZ notlarınızı oluşturuyor…",
   keyTakeawaysTitle: "Önemli noktalar",

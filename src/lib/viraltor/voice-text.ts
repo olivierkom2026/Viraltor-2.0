@@ -116,3 +116,31 @@ export function filterAdjacentDuplicates<T extends TimedTextSegment>(
   }
   return out;
 }
+
+/**
+ * Segments génériques/inventés à rejeter (retests live 27/12/2026) :
+ * doublage fantôme sur vidéo musique seule et phrases de remplissage
+ * sans rapport avec la parole du moment après bascule de langue.
+ * On ne rejette que des formulations méta/placeholder sans contenu :
+ * une vraie réplique, même courte, passe.
+ */
+const GENERIC_PATTERNS: RegExp[] = [
+  /^\s*[\[(]?\s*(musique|music|música|musica|applaudissements|applause|aplausos|silence|silencio|bruit|ruido|intro|outro)\s*[\])]?\s*\.?\s*$/i,
+  /\b(dans cette (vidéo|partie|section)|in this (video|part|section)|en esta (parte|sección)|nesta (parte|seção))\b.*\b(on|nous|il|elle|ils|we|he|she|they|se|ele|ela)\b.*\b(parle|explique|présente|discute|talk|explain|present|discuss|habla|explica|presenta|fala|explica|apresenta)\b/i,
+  /\b(le présentateur|la présentatrice|the presenter|the speaker|el presentador|la presentadora|o apresentador|a apresentadora)\b.*\b(explique|dit|parle|présente|explain|say|talk|present|explica|dice|habla|presenta|fala|apresenta)\b/i,
+  /^\s*(continuons|poursuivons|let'?s continue|seguimos|continuemos|vamos continuar|continuamos)\b.*\b(vidéo|video|vídeo|sujet|tema|topic|assunto)\b/i,
+  /\b(texte traduit|traduction du texte|translated text|texto traducido|texto traduzido|lorem ipsum|placeholder)\b/i,
+  /^\s*(\.\.\.|…|xxx+|---)\s*$/,
+];
+
+export function isGenericDubText(text: string): boolean {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length <= 2) return true;
+  if (/^[\[(].{0,40}[\])]\.?$/.test(t)) return true; // [Musique], (applaudissements)…
+  return GENERIC_PATTERNS.some((re) => re.test(t));
+}
+
+/** Ne garde que les segments porteurs d'une vraie parole traduite. */
+export function filterGenericSegments<T extends { text: string }>(segments: T[]): T[] {
+  return segments.filter((seg) => !isGenericDubText(seg.text));
+}
