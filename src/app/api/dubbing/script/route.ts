@@ -235,6 +235,7 @@ DIARISATION (plusieurs intervenants) :
 ${describeRegistryForPrompt(registry)}
 - Si une voix déjà identifiée réapparaît (même après plusieurs minutes), réutilise EXACTEMENT son identifiant. Une nouvelle voix reçoit le prochain identifiant libre.
 - Coupe le segment à chaque changement d'intervenant, même pour une réplique courte (question/réponse, interruption) : ne mélange JAMAIS deux personnes dans un même segment. En cas de chevauchement bref, attribue le segment à la voix dominante.
+- DÉBAT / PLUSIEURS PARTICIPANTS : compte les voix distinctes avec soin. Deux personnes du même sexe et du même âge mais de timbre différent sont DEUX intervenants (ids différents). Ne réutilise JAMAIS l'id d'une personne pour une autre, et crée un nouvel id dès qu'une voix nouvelle parle, même brièvement. Sous-estimer le nombre de voix est une erreur grave.
 - Chaque segment porte "speakerId", "gender", "ageGroup", "tone" (court, en anglais) et "pace" de SON intervenant.
 2. Génère "segments" : les VRAIES prises de parole de la personne entre ${chunkStartSec}s et ${chunkEndSec}s (répliques de 8 à 16 secondes de préférence, phrases complètes) traduites en ${langName} parlé 100 % naturel, comme un vrai doublage professionnel : contractions naturelles, ponctuation expressive (virgules pour respirer, points pour marquer les idées), aucun style télégraphique. Garde l'orthographe d'origine des marques et noms propres. Écris les nombres et prix comme ils se prononcent.
 FIDÉLITÉ STRICTE (prioritaire sur la couverture) :
@@ -291,7 +292,7 @@ Réponds STRICTEMENT en JSON valide :
         // Intervenants déclarés par le modèle : fusionnés au registre connu
         // (les ids déjà connus gardent leur profil d'origine = voix stable).
         for (const declared of normalizeSpeakers(parsed.speakers)) {
-          if (!registry.some((s) => s.id === declared.id) && registry.length < 8) {
+          if (!registry.some((s) => s.id === declared.id) && registry.length < 12) {
             registry.push(declared);
           }
         }

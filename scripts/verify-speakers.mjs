@@ -25,6 +25,8 @@ const {
   resolveSegmentSpeaker,
   voiceVariantFor,
   lockSegmentsToRegistry,
+  extendRegistryWithSegments,
+  mergeSpeakers,
 } = await import(tmp);
 
 const fallback = { gender: "male", ageGroup: "adult", tone: "warm", pace: "normal" };
@@ -126,4 +128,25 @@ const fallback = { gender: "male", ageGroup: "adult", tone: "warm", pace: "norma
   assert.equal(new Set(locked.map((x) => x.speakerId)).size, 3);
 }
 
-console.log("verify-speakers: OK (mono, dialogue F/H, multi-âges, variantes, registre borné, registre partagé entre langues)");
+// 8. Registre extensible : identité stable + nouveaux intervenants ajoutés
+{
+  const registry = normalizeSpeakers([
+    { id: "S1", gender: "male", ageGroup: "adult" },
+    { id: "S2", gender: "female", ageGroup: "young_adult" },
+  ]);
+  const { segments, registry: extended } = extendRegistryWithSegments(
+    [
+      { speakerId: "S1", gender: "male", ageGroup: "adult" },
+      { speakerId: "S3", gender: "male", ageGroup: "young_adult" },
+      { speakerId: "S4", gender: "female", ageGroup: "adult" },
+      { speakerId: "S3", gender: "male", ageGroup: "young_adult" },
+    ],
+    registry
+  );
+  assert.equal(extended.length, 4);
+  assert.deepEqual(segments.map((x) => x.speakerId), ["S1", "S3", "S4", "S3"]);
+  const merged = mergeSpeakers(extended, normalizeSpeakers([{ id: "S5", gender: "male", ageGroup: "senior" }]));
+  assert.equal(merged.length, 5);
+  assert.equal(MAX_SPEAKERS, 12);
+}
+console.log("verify-speakers: OK (mono, dialogue F/H, multi-âges, variantes, registre borné, partagé et extensible entre langues)");

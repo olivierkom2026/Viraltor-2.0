@@ -35,7 +35,7 @@ import {
   prioritizeSegmentIndexes,
   segmentKey,
 } from "@/lib/viraltor/dub-playback";
-import { lockSegmentsToRegistry } from "@/lib/viraltor/speakers";
+import { extendRegistryWithSegments, mergeSpeakers } from "@/lib/viraltor/speakers";
 import {
   dubExportFilename,
   encodeWavPcm16,
@@ -816,16 +816,21 @@ export function VideoWorkspaceModal({
 
     const cachedEntry = segmentsByLangRef.current.get(lang);
     const sharedProfile = sharedProfileRef.current;
-    const registryLocked = Boolean(sharedProfile?.speakers?.length);
-    let allSegments: DubSegment[] = normalizeSegmentsForPlayback(
-      registryLocked
-        ? lockSegmentsToRegistry(cachedEntry?.segments ?? [], sharedProfile!.speakers!)
-        : cachedEntry?.segments ?? []
+    // Registre partagé entre langues mais EXTENSIBLE : identité stable
+    // pour les voix connues, ajout des nouveaux intervenants réels
+    // (le verrouillage strict figeait un compte faux, ex. « 2 voix »
+    // pour un débat 1 contre 20).
+    let sharedRegistry = sharedProfile?.speakers ?? [];
+    const cachedExtended = extendRegistryWithSegments(
+      cachedEntry?.segments ?? [],
+      sharedRegistry
     );
+    sharedRegistry = cachedExtended.registry;
+    let allSegments: DubSegment[] = normalizeSegmentsForPlayback(cachedExtended.segments);
     let detectedProfile: SpeakerProfile | null =
       cachedEntry?.profile ?? sharedProfile ?? null;
-    if (registryLocked && detectedProfile) {
-      detectedProfile = { ...detectedProfile, speakers: sharedProfile!.speakers };
+    if (detectedProfile && sharedRegistry.length > 0) {
+      detectedProfile = { ...detectedProfile, speakers: sharedRegistry };
     }
     let scriptDone = allSegments.length > 0;
     let noSpeechChunks = 0;
@@ -1041,13 +1046,15 @@ export function VideoWorkspaceModal({
             // on garde toujours la version la plus récente (voix stables).
             // Sauf registre verrouillé (hérité d'une autre langue) : même
             // nombre de voix pour la même vidéo, quelle que soit la langue.
+            sharedRegistry = mergeSpeakers(
+              sharedRegistry,
+              json.speakers ?? json.speakerProfile.speakers ?? []
+            );
             detectedProfile = {
               ...json.speakerProfile,
-              speakers: registryLocked
-                ? sharedProfile!.speakers
-                : json.speakers ?? json.speakerProfile.speakers,
+              speakers: sharedRegistry,
             };
-            if (!registryLocked && detectedProfile.speakers?.length) {
+            if (detectedProfile.speakers?.length) {
               sharedProfileRef.current = detectedProfile;
             }
             setSpeakerProfile(detectedProfile);
@@ -1055,11 +1062,16 @@ export function VideoWorkspaceModal({
           if (Array.isArray(json.segments) && json.segments.length > 0) {
             // Anti-répétition à la frontière de tranche : la dernière
             // réplique d'une tranche ne doit pas revenir en tête de la suivante.
+            const extended = extendRegistryWithSegments(json.segments, sharedRegistry);
+            sharedRegistry = extended.registry;
+            if (detectedProfile) {
+              detectedProfile = { ...detectedProfile, speakers: sharedRegistry };
+              sharedProfileRef.current = detectedProfile;
+              setSpeakerProfile(detectedProfile);
+            }
             const freshSegments = filterAdjacentDuplicates(
               allSegments,
-              registryLocked
-                ? lockSegmentsToRegistry(json.segments, sharedProfile!.speakers!)
-                : json.segments
+              extended.segments
             );
             // Normalisation anti-répétition : doublons chevauchants du
             // script supprimés, ordre strict, aucun chevauchement.
@@ -1100,8 +1112,11 @@ export function VideoWorkspaceModal({
         pace: "normal",
       };
       detectedProfile = finalProfile;
-      if (!registryLocked && finalProfile.speakers?.length) {
-        sharedProfileRef.current = finalProfile;
+      if (finalProfile.speakers?.length) {
+        sharedProfileRef.current = {
+          ...finalProfile,
+          speakers: mergeSpeakers(sharedRegistry, finalProfile.speakers),
+        };
       }
       setSpeakerProfile(finalProfile);
       segmentsByLangRef.current.set(lang, { segments: allSegments, profile: finalProfile });

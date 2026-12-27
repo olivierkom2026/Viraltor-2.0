@@ -31,7 +31,7 @@ export type Speaker = {
 };
 
 /** Plafond du registre : au-delà, on réutilise la voix la plus proche. */
-export const MAX_SPEAKERS = 8;
+export const MAX_SPEAKERS = 12;
 
 const AGE_GROUPS: AgeGroup[] = ["child", "young_adult", "adult", "senior"];
 
@@ -202,12 +202,58 @@ export function describeRegistryForPrompt(registry: Speaker[]): string {
 }
 
 /**
- * Verrouille des segments sur un registre d'intervenants déjà établi pour
- * la même vidéo (ex. registre détecté en doublage FR, réutilisé en ES) :
- * tout segment référençant un intervenant inconnu est rattaché à
- * l'intervenant le plus proche (sexe/âge) du registre. Le nombre de voix
- * reste donc identique d'une langue à l'autre pour la même vidéo
- * (test live : 6 voix FR devenues 8 voix ES).
+ * Étend un registre d'intervenants déjà établi pour la même vidéo
+ * (ex. détecté en doublage FR, réutilisé en ES) SANS le figer :
+ * - un identifiant connu garde son identité (même voix d'une langue à
+ *   l'autre, fini le 6 voix FR devenues 8 voix ES par redétection) ;
+ * - un identifiant NOUVEAU est ajouté au registre (retest live : badge
+ *   « 2 voix » pour un débat 1 contre 20 — le verrouillage figeait un
+ *   compte faux et empêchait de découvrir les autres intervenants) ;
+ * - registre plein (MAX_SPEAKERS) : rattachement au plus proche.
+ * Renvoie les segments (inchangés sauf rattachement) et le registre étendu.
+ */
+export function extendRegistryWithSegments<
+  T extends { speakerId?: string; gender?: Gender; ageGroup?: AgeGroup; tone?: string; pace?: Pace }
+>(segments: T[], registry: Speaker[]): { segments: T[]; registry: Speaker[] } {
+  const extended = [...registry];
+  const known = new Set(extended.map((s) => s.id));
+  const out = segments.map((seg) => {
+    const id = normalizeSpeakerId(seg.speakerId);
+    if (id && known.has(id)) return seg;
+    if (id && extended.length < MAX_SPEAKERS) {
+      extended.push({
+        id,
+        gender: validGender(seg.gender),
+        ageGroup: validAgeGroup(seg.ageGroup),
+        tone: typeof seg.tone === "string" && seg.tone.trim() ? seg.tone.trim().slice(0, 80) : "warm and natural",
+        pace: validPace(seg.pace),
+      });
+      known.add(id);
+      return seg;
+    }
+    if (extended.length === 0) return seg;
+    const closest = closestSpeaker(extended, validGender(seg.gender), validAgeGroup(seg.ageGroup));
+    return closest ? { ...seg, speakerId: closest.id } : seg;
+  });
+  return { segments: out, registry: extended };
+}
+
+/** Fusionne des intervenants déclarés dans un registre (nouveaux ids ajoutés). */
+export function mergeSpeakers(registry: Speaker[], declared: Speaker[]): Speaker[] {
+  const out = [...registry];
+  const known = new Set(out.map((s) => s.id));
+  for (const sp of declared) {
+    if (!known.has(sp.id) && out.length < MAX_SPEAKERS) {
+      out.push(sp);
+      known.add(sp.id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Ancien verrouillage strict, conservé pour compatibilité : préférez
+ * extendRegistryWithSegments, qui stabilise sans figer le compte.
  */
 export function lockSegmentsToRegistry<
   T extends { speakerId?: string; gender?: Gender; ageGroup?: AgeGroup }
