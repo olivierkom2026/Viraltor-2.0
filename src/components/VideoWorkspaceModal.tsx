@@ -408,20 +408,6 @@ export function VideoWorkspaceModal({
     } catch { /* ignore */ }
   }
 
-  // Restauration uniquement sur arrêt EXPLICITE du doublage par
-  // l'utilisateur (bouton Désactiver) : retour à son volume d'avant.
-  function restoreOriginalVolume() {
-    const player = ytPlayerRef.current;
-    if (!player) return;
-    try {
-      player.unMute();
-      player.setVolume?.(prevVolumeRef.current ?? 100);
-      prevVolumeRef.current = null;
-    } catch {
-      // ignore
-    }
-  }
-
   useEffect(() => {
     setActiveLang(uiLang ?? targetLang);
   }, [uiLang, targetLang]);
@@ -595,7 +581,11 @@ export function VideoWorkspaceModal({
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-    if (unmuteOriginal) restoreOriginalVolume();
+    // Règle Olivier : le volume reste EXACTEMENT à la position du
+    // curseur, dans tous les cas (arrêt explicite compris) — jamais
+    // augmenté ni rabaissé automatiquement par l'outil.
+    void unmuteOriginal;
+    keepUserVolumeLevel();
   }
 
   function handleClose() {
@@ -738,7 +728,14 @@ export function VideoWorkspaceModal({
           const nextSeg = dubSegments.find(
             (seg) => seg.endSec > curTime && !playedSegsRef.current.has(playedSegmentKey(seg))
           );
-          if (!nextSeg || audioCacheRef.current.has(segmentAudioCacheKey(nextSeg))) {
+          if (
+            !nextSeg ||
+            audioCacheRef.current.has(segmentAudioCacheKey(nextSeg)) ||
+            // Audio définitivement en échec : reprendre et sauter la
+            // réplique plutôt que rester en pause de recalage pour
+            // toujours (qualité d'abord, mais jamais de blocage).
+            failedAudioRef.current.has(segmentAudioCacheKey(nextSeg))
+          ) {
             bufferingRef.current = false;
             setDubPreparingMore(false);
             try { player.playVideo(); } catch { /* ignore */ }
