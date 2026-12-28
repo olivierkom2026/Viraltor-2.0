@@ -1227,6 +1227,10 @@ export function VideoWorkspaceModal({
     let okAudioCount = readyCount;
     const enqueued = new Set<string>();
     const queue: string[] = [];
+    // Activité réelle en cours (tranche de script, traduction…),
+    // affichée pendant la préparation pour ne jamais donner
+    // l'impression d'un blocage figé (retest 28/12 : 95 % figé > 2 min).
+    let activityLabel = "";
 
     const updateProgress = () => {
       if (!alive()) return;
@@ -1240,10 +1244,12 @@ export function VideoWorkspaceModal({
           allSegments.findIndex((seg) => seg.endSec > startPos)
         );
         const bufferSegs = allSegments.slice(firstIdx, firstIdx + 2);
+        // Échecs TTS jamais comptés comme prêts (audit 28/12 : 95 %
+        // affiché alors que l'activation refusait encore de démarrer).
         const bufferReady = bufferSegs.filter((seg) => {
           const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
           const key = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant);
-          return audioCacheRef.current.has(key) || failedAudioRef.current.has(key);
+          return audioCacheRef.current.has(key);
         }).length;
         const pct =
           bufferSegs.length === 0
@@ -1257,7 +1263,7 @@ export function VideoWorkspaceModal({
             ? ` · démarrage dans ~${Math.max(2, Math.ceil((bufferSegs.length - bufferReady) / rate))} s`
             : " · démarrage dès les premières répliques prêtes";
         setDubStatusText(
-          `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount} segment${readyCount > 1 ? "s" : ""} prêt${readyCount > 1 ? "s" : ""}${eta}`
+          `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount} segment${readyCount > 1 ? "s" : ""} prêt${readyCount > 1 ? "s" : ""}${activityLabel ? ` · ${activityLabel}` : ""} · ${Math.round(elapsed)} s${eta}`
         );
         return;
       }
@@ -1284,7 +1290,7 @@ export function VideoWorkspaceModal({
       setDubStatusText(
         fullyReady
           ? `${t.dubActiveBanner} (${lang.toUpperCase()})`
-          : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount}/${estimatedTotal} · arrière-plan`
+          : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount}/${estimatedTotal}${activityLabel ? ` · ${activityLabel}` : ""} · arrière-plan`
       );
     };
 
@@ -1361,6 +1367,24 @@ export function VideoWorkspaceModal({
       updateProgress();
     };
 
+    // Rafraîchissement périodique pendant la préparation (audit 28/12 :
+    // updateProgress n'était appelé que sur événement TTS/tranche, donc
+    // pendant une longue génération de script le statut restait figé).
+    // Le battement montre l'activité réelle et le temps écoulé ; il
+    // s'arrête tout seul quand le run meurt ou quand tout est prêt
+    // jusqu'à la fin (100 % uniquement dans ce cas).
+    const progressTimer = setInterval(() => {
+      if (!alive() || closedRef.current) {
+        clearInterval(progressTimer);
+        return;
+      }
+      if (activated && scriptDone && readyCount >= allSegments.length) {
+        clearInterval(progressTimer);
+        return;
+      }
+      updateProgress();
+    }, 1000);
+
     // Fenêtre de génération : ~15 min autour de la position, rechargée
     // au fil de la lecture. Générer les 755 segments d'un débat d'1 h 51
     // d'emblée épuisait le quota et retardait le démarrage.
@@ -1416,10 +1440,16 @@ export function VideoWorkspaceModal({
           tone: "warm and natural",
           pace: "normal" as const,
         };
+        const variant = voiceVariantForSegment(allSegments[i], profile.speakers);
+        const wasCached = audioCacheRef.current.has(
+          dubAudioCacheKey(video.videoId, lang, segmentKey(allSegments[i]), variant)
+        );
         const url = await getSegmentAudioUrl(i, allSegments, profile, lang);
         if (!alive()) return;
-        if (url) readyCount += 1;
-        if (url) {
+        // Un segment déjà en cache était déjà compté dans readyCount
+        // initial : ne jamais le compter deux fois (100 % prématuré).
+        if (url && !wasCached) readyCount += 1;
+        if (url && !wasCached) {
           okAudioCount += 1;
           const realDur = await measureAudioDuration(url);
           if (realDur && allSegments[i]) {
@@ -1492,6 +1522,7 @@ export function VideoWorkspaceModal({
           );
           const translateWorker = async () => {
             while (alive() && batchIdx < batches.length) {
+              activityLabel = `traduction ${Math.min(batchIdx + 1, batches.length)}/${batches.length}`;
               const rawBatch = batches[batchIdx++];
               const batch = rawBatch.filter(
                 (seg) => !coveredStarts.has(Math.round(seg.startSec))
@@ -1679,6 +1710,8 @@ export function VideoWorkspaceModal({
         if (!alive()) return;
         const start = c * chunkLen;
         const end = Math.min(totalSec, (c + 1) * chunkLen);
+        activityLabel = `tranche ${c + 1}/${totalChunks}`;
+        updateProgress();
         // Retry silencieux une fois par tranche avant d'abandonner.
         let res: Response | null = null;
         for (let tryChunk = 0; tryChunk < 2; tryChunk++) {
@@ -1803,6 +1836,7 @@ export function VideoWorkspaceModal({
           (subsetMode || coveredSec >= totalSec - 1 || allSegments.length === 0);
       }
       dubScriptDoneRef.current = scriptDone;
+      if (scriptDone) activityLabel = "";
       if (!alive()) return;
       if (allSegments.length === 0 && noSpeechChunks > 0 && failedChunks === 0) {
         // Aucune parole dans toute la vidéo : message honnête, pas de
