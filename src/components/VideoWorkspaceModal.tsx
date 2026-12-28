@@ -1303,17 +1303,31 @@ export function VideoWorkspaceModal({
           const key = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant);
           return audioCacheRef.current.has(key);
         }).length;
+        // Jamais de faux 95 % figé (retest : 95 % > 5 min alors que
+        // l'activation refusait) : avant démarrage, le pourcentage
+        // reflète le tampon réel plafonné à 90 %, ou la couverture de
+        // script réelle s'il n'y a encore aucun segment. 100 %
+        // uniquement quand tout est prêt jusqu'à la fin.
+        const coveredSecPre = coveredRangesRef.current.reduce(
+          (acc, r) => acc + Math.max(0, Math.min(r.end, totalSec) - r.start),
+          0
+        );
         const pct =
           bufferSegs.length === 0
-            ? Math.min(40, readyCount * 10)
-            : Math.min(95, Math.round((bufferReady / Math.max(1, bufferSegs.length)) * 100));
+            ? Math.min(90, Math.round((coveredSecPre / Math.max(1, totalSec)) * 90))
+            : Math.min(
+                90,
+                Math.round((bufferReady / Math.max(1, bufferSegs.length)) * 90)
+              );
         setDubProgress(pct);
         const elapsed = Math.max(1, (Date.now() - startedAt) / 1000);
         const rate = okAudioCount / elapsed;
         const eta =
-          rate > 0.02 && bufferReady < bufferSegs.length
-            ? ` · démarrage dans ~${Math.max(2, Math.ceil((bufferSegs.length - bufferReady) / rate))} s`
-            : " · démarrage dès les premières répliques prêtes";
+          bufferSegs.length > 0 && bufferReady >= bufferSegs.length
+            ? " · premières répliques prêtes, démarrage imminent"
+            : rate > 0.02 && bufferReady < bufferSegs.length
+              ? ` · démarrage dans ~${Math.max(2, Math.ceil((bufferSegs.length - bufferReady) / rate))} s`
+              : " · démarrage dès la première réplique prête";
         setDubStatusText(
           `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount} segment${readyCount > 1 ? "s" : ""} prêt${readyCount > 1 ? "s" : ""}${activityLabel ? ` · ${activityLabel}` : ""} · ${Math.round(elapsed)} s${eta}`
         );
@@ -1377,11 +1391,13 @@ export function VideoWorkspaceModal({
         );
         if (settled >= 3) break;
       }
-      // Démarrage dès la première réplique prête couvrant ~5 s (retest :
-      // 29 s d'anglais seul en attendant un tampon de 2 segments/10 s),
-      // sans précipiter : la pause de recalage prend le relais si la
-      // suite n'est pas prête, annoncée, jamais un vide silencieux.
-      const enough = (settled >= 1 && coverageSec >= 5) || settled >= 2 || scriptDone;
+      // Démarrage dès la PREMIÈRE réplique prête (règle Olivier),
+      // même courte (< 5 s) et même si la suivante n'est pas encore
+      // prête : la pause de recalage annoncée prend le relais ensuite,
+      // jamais un vide silencieux ni une attente figée à 95 %.
+      void settled;
+      void coverageSec;
+      const enough = firstReadyIdx !== -1;
       if (!enough) return;
       // Trou de script avant le premier segment non confirmé comme
       // silence : attendre la tranche plutôt que jouer l'original seul.
@@ -1434,6 +1450,10 @@ export function VideoWorkspaceModal({
         clearInterval(progressTimer);
         return;
       }
+      // Réessayer l'activation à chaque battement : une condition
+      // devenue vraie sans événement TTS/tranche (couverture, cache)
+      // ne doit pas laisser la préparation figée.
+      maybeActivate();
       updateProgress();
     }, 1000);
 
@@ -1557,6 +1577,20 @@ export function VideoWorkspaceModal({
           const publishTranslated = () => {
             if (translated.length === 0) return;
             allSegments = cleanCachedDubSegments(translated);
+            // Segments réutilisés/traduits = script connu jusqu'à leur
+            // fin : sans cela, le trou avant la première réplique
+            // (> 20 s) refusait l'activation indéfiniment alors que
+            // le tampon était prêt (95 % figé > 5 min au retest).
+            const maxEnd = allSegments.reduce(
+              (mx, seg) => Math.max(mx, seg.endSec),
+              0
+            );
+            if (maxEnd > 0) {
+              coveredRangesRef.current = [
+                ...coveredRangesRef.current,
+                { start: 0, end: maxEnd },
+              ];
+            }
             // Ne pas retraduire ce qui est déjà couvert dans la cible
             void 0;
             setDubSegments(allSegments);
