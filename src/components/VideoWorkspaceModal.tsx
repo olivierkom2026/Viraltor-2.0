@@ -534,14 +534,25 @@ export function VideoWorkspaceModal({
     }
   }
 
+  // Coupure immédiate et définitive d'une voix : volume à zéro d'abord
+  // (silence instantané, même si pause() met un instant à s'appliquer),
+  // puis pause, retrait de la source et load() pour vider le tampon.
+  function killAudio(a: HTMLAudioElement) {
+    try {
+      a.volume = 0;
+      a.muted = true;
+      a.pause();
+      a.removeAttribute("src");
+      a.load();
+    } catch { /* ignore */ }
+  }
+
   function stopDubbing(unmuteOriginal = true) {
     dubAbortRef.current = true;
     dubActiveRef.current = false;
     dubModeRef.current = false;
     // Coupe TOUTES les voix créées, pas seulement la dernière référencée
-    liveAudioRef.current.forEach((a) => {
-      try { a.pause(); a.src = ""; } catch { /* ignore */ }
-    });
+    liveAudioRef.current.forEach(killAudio);
     liveAudioRef.current.clear();
     dubRunRef.current += 1;
     setDubActive(false);
@@ -557,7 +568,7 @@ export function VideoWorkspaceModal({
     bufferingRef.current = false;
     lastTimeRef.current = 0;
     if (audioElRef.current) {
-      audioElRef.current.pause();
+      killAudio(audioElRef.current);
       audioElRef.current = null;
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -714,7 +725,7 @@ export function VideoWorkspaceModal({
         }
         return;
       }
-      if (state === 1 && audioElRef.current && audioElRef.current.paused && currentSegIdxRef.current >= 0) {
+      if (state === 1 && !closedRef.current && dubActiveRef.current && audioElRef.current && audioElRef.current.paused && currentSegIdxRef.current >= 0) {
         const curSeg = dubSegments[currentSegIdxRef.current];
         if (curSeg && curTime < curSeg.endSec) {
           audioElRef.current.play().catch(() => {});
@@ -884,6 +895,12 @@ export function VideoWorkspaceModal({
           audioElRef.current = audio;
           liveAudioRef.current.add(audio);
           audio.onended = () => liveAudioRef.current.delete(audio);
+          // Garde anti-fragment résiduel : si le lecteur a été fermé (ou le
+          // doublage arrêté) entre la création et le démarrage réel de la
+          // voix, la couper dès qu'elle tente de jouer.
+          audio.onplaying = () => {
+            if (closedRef.current || !dubActiveRef.current) killAudio(audio);
+          };
           // Sous-titre affiché au démarrage réel de la voix (pas avant),
           // jamais « … » seul : statut ou dernier segment à la place.
           if (!isGenericDubText(seg.text)) {
@@ -892,7 +909,16 @@ export function VideoWorkspaceModal({
           } else {
             setCurrentCaption(lastCaptionRef.current || dubStatusText || t.dubPreparingTitle);
           }
-          audio.play().catch(() => {});
+          if (closedRef.current || !dubActiveRef.current) {
+            killAudio(audio);
+            return;
+          }
+          audio
+            .play()
+            .then(() => {
+              if (closedRef.current || !dubActiveRef.current) killAudio(audio);
+            })
+            .catch(() => {});
         }
       } finally {
         isSwitchingSegRef.current = false;

@@ -61,7 +61,7 @@ export function dubAudioCacheKey(
   videoId: string,
   lang: string,
   segKey: string,
-  voiceVariant: string
+  voiceVariant: string | number
 ): string {
   return `v${DUB_CACHE_VERSION}:${videoId}:${lang}:${segKey}:${voiceVariant}`;
 }
