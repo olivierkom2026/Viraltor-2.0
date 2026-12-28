@@ -41,7 +41,9 @@ export function dedupeRepeatedPhrases(text: string): string {
 
   // Clause de >= 4 mots répétée immédiatement (boucle TTS/LLM typique)
   const words = out.split(" ");
-  for (let size = Math.min(12, Math.floor(words.length / 2)); size >= 4; size--) {
+  # Clause courte (>= 3 mots) répétée immédiatement : retest Kevin
+  # Trudeau, phrases courtes redites x3-5 que le seuil de 4 mots laissait passer.
+  for (let size = Math.min(12, Math.floor(words.length / 2)); size >= 3; size--) {
     let changed = true;
     while (changed) {
       changed = false;
@@ -109,13 +111,17 @@ export function isSemanticDuplicateText(a: string, b: string): boolean {
   if (isNearDuplicateText(a, b)) return true;
   const setA = contentWords(a);
   const setB = contentWords(b);
-  if (setA.size < 5 || setB.size < 5) return false;
+  if (setA.size < 3 || setB.size < 3) return false;
   let intersection = 0;
   setA.forEach((w) => {
     if (setB.has(w)) intersection++;
   });
   const smaller = Math.min(setA.size, setB.size);
-  return intersection >= 5 && intersection / smaller >= 0.6;
+  // Passage long reformulé : >= 5 mots communs, recouvrement >= 0,6.
+  // Phrase courte reformulée (retest Kevin Trudeau x3-5) : seuil plus
+  // strict en proportion (>= 0,75) pour ne pas effacer une vraie réponse.
+  if (smaller >= 5) return intersection >= 5 && intersection / smaller >= 0.6;
+  return intersection >= 3 && intersection / smaller >= 0.75;
 }
 
 /** Empreinte normalisée d'une réplique, pour la garde anti-rejeu à la lecture. */
@@ -136,7 +142,7 @@ export function sentenceFingerprints(text: string): string[] {
     .replace(/\s+/g, " ")
     .split(/(?<=[.!?…])\s+|(?<=[;:])\s+/)
     .map((p) => normalizeWords(p).join(" "))
-    .filter((p) => p.split(" ").filter(Boolean).length >= 4);
+    .filter((p) => p.split(" ").filter(Boolean).length >= 3);
   return [...new Set(parts)];
 }
 
@@ -144,6 +150,7 @@ export type SpokenEntry = {
   fp: string;
   sentences: string[];
   startSec: number;
+  speakerId?: string;
 };
 
 /**
@@ -157,7 +164,8 @@ export function isRepeatedSpokenText(
   text: string,
   spoken: SpokenEntry[],
   startSec: number,
-  windowSec = 30
+  windowSec = 30,
+  speakerId?: string
 ): boolean {
   const fp = textFingerprint(text);
   if (!fp) return false;
@@ -165,8 +173,33 @@ export function isRepeatedSpokenText(
     (x) => startSec - x.startSec < windowSec && startSec >= x.startSec
   );
   if (recent.length === 0) return false;
-  if (recent.some((x) => x.fp === fp || isNearDuplicateText(x.fp, fp))) {
+  const sameSpeaker = (x: SpokenEntry) =>
+    !speakerId || !x.speakerId || x.speakerId === speakerId;
+  if (recent.some((x) => sameSpeaker(x) && (x.fp === fp || isNearDuplicateText(x.fp, fp)))) {
     return true;
+  }
+  // Phrase courte noyée dans une réplique récente (ou inverse), même
+  // intervenant, fenêtre courte : les seuils phrase/semantique la
+  // laissaient passer (retest Kevin Trudeau, phrases courtes x3-5).
+  const fpWords = fp.split(" ").filter(Boolean);
+  if (fpWords.length >= 2 && fpWords.length <= 6) {
+    const shortWindow = spoken.filter(
+      (x) => startSec - x.startSec < 45 && startSec >= x.startSec && sameSpeaker(x)
+    );
+    if (
+      shortWindow.some((x) => {
+        const other = x.fp.split(" ").filter(Boolean);
+        const shorter = fpWords.length <= other.length ? fpWords : other;
+        const longer = fpWords.length <= other.length ? other : fpWords;
+        return (
+          shorter.length >= 2 &&
+          shorter.length / longer.length >= 0.5 &&
+          ` ${longer.join(" ")} `.includes(` ${shorter.join(" ")} `)
+        );
+      })
+    ) {
+      return true;
+    }
   }
   // Même passage reformulé réinjecté par une tranche voisine : fenêtre
   // élargie (90 s) car le doublon est horodaté plus tard que l'original
@@ -174,7 +207,7 @@ export function isRepeatedSpokenText(
   const semanticWindow = spoken.filter(
     (x) => startSec - x.startSec < 90 && startSec >= x.startSec
   );
-  if (semanticWindow.some((x) => isSemanticDuplicateText(x.fp, fp))) {
+  if (semanticWindow.some((x) => sameSpeaker(x) && isSemanticDuplicateText(x.fp, fp))) {
     return true;
   }
   const sentences = sentenceFingerprints(text);
