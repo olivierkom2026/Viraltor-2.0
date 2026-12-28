@@ -266,6 +266,10 @@ export function VideoWorkspaceModal({
   const [origVolume, setOrigVolume] = useState(12);
   const [dubVolume, setDubVolume] = useState(100);
   const origVolumeRef = useRef(12);
+  // L'utilisateur a-t-il bougé le curseur Original lui-même ? Son niveau
+  // est alors appliqué au lecteur immédiatement, même avant le lancement
+  // du doublage, et réappliqué aux changements d'état du lecteur.
+  const origVolumeTouchedRef = useRef(false);
   // Choix Olivier 28/12 : original à 0 % UNIQUEMENT si YouTube double
   // déjà la vidéo dans la langue cible (écho évité). Partout ailleurs,
   // curseur actif/réglable comme avant. Réactivation manuelle possible.
@@ -367,7 +371,12 @@ export function VideoWorkspaceModal({
 
   useEffect(() => {
     origVolumeRef.current = origVolume;
-    if (dubModeRef.current) applyDucking();
+    // Appliqué dès que l'utilisateur bouge le curseur, même avant le
+    // lancement du doublage (audit 28/12 : curseur à 0 affiché mais
+    // vidéo à pleine voix tant que le doublage n'était pas actif).
+    // Jamais appliqué tout seul au montage : le 12 % par défaut ne
+    // baisse pas l'original avant que l'utilisateur le demande.
+    if (dubModeRef.current || origVolumeTouchedRef.current) applyDucking();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [origVolume]);
 
@@ -390,6 +399,10 @@ export function VideoWorkspaceModal({
       }
       const v = Math.min(100, Math.max(0, origVolumeRef.current));
       if (v <= 0) {
+        // Curseur à 0 = volume 0 ET mute (audit 28/12 : mute seul
+        // laissait le volume précédent, souvent 100 %, redevenir
+        // audible si le lecteur désactivait le mute au play).
+        player.setVolume?.(0);
         player.mute();
       } else {
         player.unMute();
@@ -508,8 +521,10 @@ export function VideoWorkspaceModal({
     if (!player) return;
     try {
       const v = Math.min(100, Math.max(0, origVolumeRef.current));
-      if (v <= 0) player.mute();
-      else {
+      if (v <= 0) {
+        player.setVolume?.(0);
+        player.mute();
+      } else {
         player.unMute();
         player.setVolume?.(v);
       }
@@ -583,8 +598,11 @@ export function VideoWorkspaceModal({
             if (dubModeRef.current) applyDucking();
           },
           onStateChange: (e: { data: number }) => {
-            // Play/pause/buffering : réappliquer le ducking immédiatement
-            if (dubModeRef.current) {
+            // Play/pause/buffering : réappliquer immédiatement le niveau
+            // exact du curseur (mode doublage, ou curseur bougé par
+            // l'utilisateur avant lancement — le lecteur peut désactiver
+            // le mute tout seul au play).
+            if (dubModeRef.current || origVolumeTouchedRef.current) {
               applyDucking();
               setTimeout(() => applyDucking(), 250);
             }
@@ -2676,9 +2694,15 @@ export function VideoWorkspaceModal({
                           step={1}
                           value={origVolume}
                           onChange={(e) => {
-                            // Bouger le curseur = réactivation manuelle de l'original
+                            // Bouger le curseur = réactivation manuelle de
+                            // l'original, appliquée au lecteur tout de
+                            // suite, exactement à la position mise, même
+                            // avant le lancement du doublage.
                             ytAutoDubOverrideRef.current = true;
+                            origVolumeTouchedRef.current = true;
+                            origVolumeRef.current = Number(e.target.value);
                             setOrigVolume(Number(e.target.value));
+                            applyDucking();
                           }}
                           aria-label={t.originalVolumeLabel}
                           className="mt-1 w-full accent-[#2563EB]"
