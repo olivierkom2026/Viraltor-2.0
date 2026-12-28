@@ -124,6 +124,7 @@ type YTPlayerInstance = {
   unMute: () => void;
   isMuted?: () => boolean;
   getCurrentTime: () => number;
+  getDuration?: () => number;
   getPlayerState: () => number;
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
   setVolume?: (volume: number) => void;
@@ -1801,19 +1802,29 @@ export function VideoWorkspaceModal({
     setExportingDub(true);
     setExportDubMsg(null);
     try {
-      const segments = dubSegments;
+      // EXACTEMENT ce qui est en lecture (retour Olivier 28/12) : mêmes
+      // segments nettoyés que la lecture, et uniquement l'audio déjà dans
+      // le cache de lecture — aucune régénération TTS (voix/contenu
+      // différents et quota gratuit consommé). Les segments pas encore
+      // générés sont signalés comme export partiel, pas inventés.
+      const segments = cleanCachedDubSegments(dubSegments).filter(
+        (seg) => !isGenericDubText(seg.text)
+      );
       const urls = new Map<number, string>();
-      let cursor = 0;
-      const worker = async () => {
-        while (cursor < segments.length) {
-          const i = cursor++;
-          const url = await getSegmentAudioUrl(i, segments, speakerProfile, dubLang);
-          if (url) urls.set(i, url);
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(3, segments.length) }, worker));
+      segments.forEach((seg, i) => {
+        const cached = audioCacheRef.current.get(segmentAudioCacheKey(seg));
+        if (cached) urls.set(i, cached);
+      });
 
-      const totalSec = Math.max(60, parseTimestampToSeconds(video.durationLabel || "4:00"));
+      // Durée exacte de la vidéo : lecteur YouTube d'abord, libellé sinon.
+      // Jamais de plancher artificiel (un short de 53 s exportait 60 s).
+      let totalSec = 0;
+      try {
+        totalSec = ytPlayerRef.current?.getDuration?.() ?? 0;
+      } catch { /* ignore */ }
+      if (!Number.isFinite(totalSec) || totalSec <= 0) {
+        totalSec = parseTimestampToSeconds(video.durationLabel || "");
+      }
       const plan = planDubExport(segments, new Set(urls.keys()), totalSec);
       if (plan.readyIndexes.length === 0) throw new Error(t.dubErrorMsg);
 

@@ -34,7 +34,10 @@ export function planDubExport(
   });
   const lastEnd = segments.reduce((max, s) => Math.max(max, s.endSec), 0);
   return {
-    totalDurationSec: Math.max(videoDurationSec || 0, lastEnd),
+    // Durée EXACTEMENT celle de la vidéo (retour Olivier 28/12 : un short
+    // de 53 s donnait un audio de 1 min nette). lastEnd ne sert que si la
+    // durée vidéo est inconnue.
+    totalDurationSec: videoDurationSec > 0 ? videoDurationSec : lastEnd,
     readyIndexes: ready,
     missingIndexes: missing,
     complete: segments.length > 0 && missing.length === 0,
