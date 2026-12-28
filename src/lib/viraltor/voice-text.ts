@@ -131,6 +131,11 @@ const GENERIC_PATTERNS: RegExp[] = [
   /^\s*(continuons|poursuivons|let'?s continue|seguimos|continuemos|vamos continuar|continuamos)\b.*\b(vidéo|video|vídeo|sujet|tema|topic|assunto)\b/i,
   /\b(texte traduit|traduction du texte|translated text|texto traducido|texto traduzido|lorem ipsum|placeholder)\b/i,
   /^\s*(\.\.\.|…|xxx+|---)\s*$/,
+  // Phrases méta de remplissage inventées (retest 28/12, FR et ES)
+  /\b(dans la vidéo d'aujourd'hui|aujourd'hui,? nous allons (parler|découvrir|voir)|bienvenue (dans|sur) (cette vidéo|notre chaîne)|n'oubliez pas de (vous abonner|liker))\b/i,
+  /\b(en el video de hoy|hoy vamos a (hablar|ver|descubrir)|bienvenidos a (este video|nuestro canal)|no olviden suscribirse)\b/i,
+  /\b(in today's video|today we (will|are going to) (talk|look|discover)|welcome (to|back to) (this video|our channel)|don't forget to subscribe)\b/i,
+  /^\s*(alors|donc|eh bien|bueno|entonces|so|well)[,.]?\s+(continuons|poursuivons|seguimos|continuemos|let'?s (continue|go on))\b/i,
 ];
 
 export function isGenericDubText(text: string): boolean {

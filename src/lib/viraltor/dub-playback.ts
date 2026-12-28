@@ -67,7 +67,7 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
       if (
         overlap > 0 &&
         shorter > 0 &&
-        overlap / shorter > 0.4 &&
+        overlap / shorter > 0.25 &&
         (sameSpeaker || isNearDuplicateText(prev.text, seg.text))
       ) {
         // On garde le segment le plus long (le plus complet), à timecode égal.
@@ -76,14 +76,28 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
         }
         continue;
       }
-      // Texte quasi identique collé au précédent (même intervenant) : doublon.
+      // Texte quasi identique répété peu après (même intervenant) :
+      // doublon de génération, pas un refrain (retest 28/12 : même
+      // phrase dite deux fois, segments qui se chevauchent).
       if (
         sameSpeaker &&
-        seg.startSec - prev.endSec < 3 &&
+        seg.startSec - prev.endSec < 20 &&
         isNearDuplicateText(prev.text, seg.text)
       ) {
         continue;
       }
+      // Même texte quasi identique qu'un des 3 segments précédents,
+      // même avec un intervenant différent mal attribué, à moins de
+      // 15 s : une seule occurrence est conservée.
+      const recentDup = out
+        .slice(-3)
+        .some(
+          (r) =>
+            seg.startSec - r.endSec < 15 &&
+            seg.startSec >= r.startSec &&
+            isNearDuplicateText(r.text, seg.text)
+        );
+      if (recentDup) continue;
       // Chevauchement léger entre intervenants différents : on borne la fin
       // du précédent au début du suivant, ordre strict garanti.
       if (seg.startSec < prev.endSec) {

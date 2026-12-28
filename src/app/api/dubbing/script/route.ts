@@ -97,16 +97,18 @@ function sanitizeSpeechAlignedSegments(
     .sort((a, b) => (a.startSec as number) - (b.startSec as number));
 
   const out: DubSegment[] = [];
-  let prevNorm = "";
+  const recentTexts: string[] = [];
 
   for (let i = 0; i < sorted.length; i++) {
     const s = sorted[i];
     const text = dedupeRepeatedPhrases(
       (s.text as string).replace(/\s+/g, " ").trim()
     );
-    // Anti-répétition : même réplique ou quasi-identique à la précédente
-    if (prevNorm && isNearDuplicateText(prevNorm, text)) continue;
-    prevNorm = text;
+    // Anti-répétition : même réplique ou quasi-identique à l'une des
+    // 3 précédentes (phrase générique répétée deux fois en retest)
+    if (recentTexts.some((r) => isNearDuplicateText(r, text))) continue;
+    recentTexts.push(text);
+    if (recentTexts.length > 3) recentTexts.shift();
 
     const minStart = out.length > 0 ? out[out.length - 1].endSec : chunkStartSec;
     const rawStart = Math.round((s.startSec as number) * 10) / 10;
@@ -275,7 +277,7 @@ Réponds STRICTEMENT en JSON valide :
       )} et ${fmtSec(chunkEndSec)} de "${body.title || ""}".`,
       youtubeUrl,
       jsonMode: true,
-      temperature: 0.15,
+      temperature: 0.05,
       maxTokens: 3200,
       timeoutMs: 45000,
     });
