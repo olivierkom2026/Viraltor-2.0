@@ -33,6 +33,8 @@ export type YtAutoDubAssessment = {
     | "audio-track"
     | "captions+translated-title"
     | "captions+current-track"
+    | "captions+translated-title-match"
+    | "captions+title-in-target-lang"
     | "none";
 };
 
@@ -75,6 +77,24 @@ function normTitle(title: string | null | undefined): string {
   return (title ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+const TITLE_STOPWORDS: Record<string, string[]> = {
+  fr: ["vous","votre","vos","être","etes","êtes","comment","pourquoi","avec","dans","pour","qui","que","les","des","une","est","sur","plus","devenir","riche","prouvez"],
+  es: ["usted","cómo","como","porque","para","con","los","las","una","del","que","quieres","ser","rico"],
+  en: ["you","your","how","why","with","the","and","want","prove"],
+  de: ["sie","ihr","wie","warum","mit","und","die","das","werden"],
+  pt: ["você","voce","como","porque","para","com","os","as","quer","ser"],
+  it: ["voi","come","perché","perche","con","gli","che","vuoi","essere"],
+};
+
+/** Le titre semble-t-il écrit dans `lang` (mots-outils, au moins 2) ? */
+export function titleLooksLikeLang(title: string | null | undefined, lang: string): boolean {
+  const words = normTitle(title).split(/[^\p{L}]+/u).filter(Boolean);
+  const stops = TITLE_STOPWORDS[normLang(lang)] ?? [];
+  if (!words.length || !stops.length) return false;
+  const hits = words.filter((w) => stops.includes(w)).length;
+  return hits >= 2;
+}
+
 export function assessYtAutoDub(input: {
   targetLang: string;
   originalLang: string;
@@ -88,6 +108,8 @@ export function assessYtAutoDub(input: {
   playerTitle?: string | null;
   /** Titre original connu (résultat de recherche Viraltor). */
   originalTitle?: string | null;
+  /** Titre traduit par Viraltor dans la langue cible, si connu. */
+  translatedTitle?: string | null;
 }): YtAutoDubAssessment {
   const target = normLang(input.targetLang);
   const original = normLang(input.originalLang);
@@ -108,6 +130,33 @@ export function assessYtAutoDub(input: {
     playerTitle.length > 0 && originalTitle.length > 0 && playerTitle !== originalTitle;
   if (captionLangs.includes(target) && titleTranslated) {
     return { detected: true, confidence: "probable", reason: "captions+translated-title" };
+  }
+  // Gestion automatique demandée par Olivier (28/12, pas de bouton
+  // manuel) : signaux combinés supplémentaires, toujours jamais les
+  // sous-titres cible seuls. Titre servi par le lecteur égal au titre
+  // traduit Viraltor, ou titre (lecteur ou recherche) déjà écrit dans
+  // la langue cible alors que la vidéo est dans une autre langue :
+  // YouTube sert alors ses métadonnées traduites, ce qui accompagne
+  // son doublage automatique. Risque résiduel honnête : une vidéo
+  // normale aux métadonnées traduites sans piste audio doublée
+  // verrait l'original coupé pendant le doublage Viraltor uniquement
+  // (curseur conservé/restauré, réactivation manuelle possible).
+  const translatedTitle = normTitle(input.translatedTitle);
+  if (
+    captionLangs.includes(target) &&
+    playerTitle.length > 0 &&
+    translatedTitle.length > 0 &&
+    playerTitle === translatedTitle &&
+    playerTitle !== originalTitle
+  ) {
+    return { detected: true, confidence: "probable", reason: "captions+translated-title-match" };
+  }
+  if (
+    captionLangs.includes(target) &&
+    (titleLooksLikeLang(input.playerTitle, target) ||
+      titleLooksLikeLang(input.originalTitle, target))
+  ) {
+    return { detected: true, confidence: "probable", reason: "captions+title-in-target-lang" };
   }
   // Piste courante déjà dans la langue cible, en combinaison avec la
   // présence de cette piste dans la liste : jamais les sous-titres

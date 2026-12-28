@@ -108,4 +108,27 @@ const { assessYtAutoDub, langCodesFromTracks, langCodeFromTrack } = await import
   assert.equal(langCodeFromTrack(null), null);
   assert.deepEqual(langCodesFromTracks(undefined), []);
 }
+// 11) Titre lecteur = titre traduit Viraltor + sous-titres cible : probable
+{
+  const r = assessYtAutoDub({ targetLang:"fr", originalLang:"en", captionTrackLangs:["en","fr"],
+    playerTitle:"Vous dites vouloir devenir riche. Prouvez-le.",
+    originalTitle:"You Say You Want to be Rich. Prove It.",
+    translatedTitle:"Vous dites vouloir devenir riche. Prouvez-le." });
+  assert.equal(r.detected, true);
+}
+// 12) Titre de recherche déjà en français + sous-titres cible : probable
+{
+  const r = assessYtAutoDub({ targetLang:"fr", originalLang:"en", captionTrackLangs:["fr"],
+    playerTitle:"Vous dites vouloir devenir riche, prouvez le",
+    originalTitle:"Vous dites vouloir devenir riche, prouvez le" });
+  assert.equal(r.detected, true);
+  assert.equal(r.reason, "captions+title-in-target-lang");
+}
+// 13) Cas normal évident : titre anglais, sous-titres FR seuls : non coupé
+{
+  const r = assessYtAutoDub({ targetLang:"fr", originalLang:"en", captionTrackLangs:["en","fr"],
+    playerTitle:"How to tie your shoes", originalTitle:"How to tie your shoes",
+    translatedTitle:"Comment nouer vos lacets" });
+  assert.equal(r.detected, false);
+}
 console.log("verify-yt-autodub: OK");
