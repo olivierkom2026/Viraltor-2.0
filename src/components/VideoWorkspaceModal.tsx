@@ -131,6 +131,11 @@ type YTPlayerInstance = {
   getVolume?: () => number;
   unloadModule?: (module: string) => void;
   setOption?: (module: string, option: string, value: unknown) => void;
+  // Pistes audio : NON documentées dans l'API iframe officielle.
+  // Présentes seulement sur certains lecteurs ; toujours optionnelles.
+  getAudioTrack?: () => unknown;
+  getAvailableAudioTracks?: () => unknown;
+  setAudioTrack?: (track: unknown) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   destroy: () => void;
@@ -253,6 +258,13 @@ export function VideoWorkspaceModal({
   const playerHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const [dubActive, setDubActive] = useState(false);
+  // Mode « Doublage YouTube détecté » : piste doublée YouTube déjà
+  // présente dans la langue cible, utilisée telle quelle (aucune
+  // génération Viraltor, aucun crédit). Détection uniquement si le
+  // lecteur expose ses pistes audio ; sinon repli voix Viraltor seule.
+  const [ytDubMode, setYtDubMode] = useState(false);
+  const ytDubModeRef = useRef(false);
+  const forceViraltorRef = useRef(false);
   const [dubLoading, setDubLoading] = useState(false);
   const [dubPreparingMore, setDubPreparingMore] = useState(false);
   // Ducking : volume de l'original sous la voix doublée (0-100) + volume de la voix
@@ -582,6 +594,7 @@ export function VideoWorkspaceModal({
   }
 
   function stopDubbing(unmuteOriginal = true) {
+    stopYouTubeDubMode();
     dubAbortRef.current = true;
     dubActiveRef.current = false;
     dubModeRef.current = false;
@@ -966,12 +979,111 @@ export function VideoWorkspaceModal({
    * - la génération continue en arrière-plan ; le cache par vidéo+langue est réutilisé ;
    * - la progression reflète les segments réellement prêts + temps restant estimé.
    */
+  type AudioTrackInfo = { raw: unknown; lang: string };
+  function parseAudioTrack(raw: unknown): AudioTrackInfo | null {
+    if (!raw) return null;
+    if (typeof raw === "string") return { raw, lang: raw.slice(0, 2).toLowerCase() };
+    if (typeof raw === "object") {
+      const o = raw as Record<string, unknown>;
+      const cand = [o.languageCode, o.language, o.lang, o.id, o.code]
+        .find((v) => typeof v === "string" && v.length >= 2) as string | undefined;
+      if (cand) return { raw, lang: cand.slice(0, 2).toLowerCase() };
+    }
+    return null;
+  }
+
+  /**
+   * Détecte une piste doublée YouTube dans `lang`. Fiable UNIQUEMENT si
+   * le lecteur expose getAvailableAudioTracks/getAudioTrack ET si la
+   * piste cible est sélectionnable (setAudioTrack) ou déjà active.
+   * Sinon null -> repli honnête : voix Viraltor seule, lecteur coupé.
+   * Aucune extraction/téléchargement de l'audio YouTube.
+   */
+  function detectYouTubeDubTrack(lang: string): AudioTrackInfo | null {
+    const player = ytPlayerRef.current;
+    if (!player || lang === video.originalLang) return null;
+    try {
+      const listRaw = player.getAvailableAudioTracks?.();
+      const list = Array.isArray(listRaw)
+        ? listRaw.map(parseAudioTrack).filter((x): x is AudioTrackInfo => Boolean(x))
+        : [];
+      const target = list.find((t) => t.lang === lang);
+      const current = parseAudioTrack(player.getAudioTrack?.());
+      if (target) {
+        if (current?.lang === lang) return target;
+        if (typeof player.setAudioTrack === "function") return target;
+        return null; // piste présente mais non sélectionnable : pas fiable
+      }
+      // Pas de liste, mais la piste active est déjà dans la langue cible
+      // alors que l'original est ailleurs : doublage YouTube en cours.
+      if (current?.lang === lang && list.length === 0) return current;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function activateYouTubeDubMode(track: AudioTrackInfo) {
+    const player = ytPlayerRef.current;
+    if (!player) return false;
+    try {
+      if (prevVolumeRef.current === null) {
+        prevVolumeRef.current = player.getVolume?.() ?? 100;
+      }
+      player.setAudioTrack?.(track.raw);
+      disablePlayerCaptions(player);
+      player.unMute();
+      player.setVolume?.(prevVolumeRef.current ?? 100);
+      player.playVideo();
+    } catch {
+      return false;
+    }
+    ytDubModeRef.current = true;
+    setYtDubMode(true);
+    setDubError(null);
+    setDubStatusText(t.ytDubDetected);
+    return true;
+  }
+
+  function stopYouTubeDubMode() {
+    ytDubModeRef.current = false;
+    setYtDubMode(false);
+    // Retour à la piste originale si le lecteur permet de la resélectionner
+    try {
+      const player = ytPlayerRef.current;
+      const listRaw = player?.getAvailableAudioTracks?.();
+      if (player && Array.isArray(listRaw)) {
+        const orig = listRaw.map(parseAudioTrack)
+          .find((x): x is AudioTrackInfo => Boolean(x) && x!.lang === video.originalLang);
+        if (orig) player.setAudioTrack?.(orig.raw);
+      }
+    } catch { /* ignore */ }
+  }
+
   async function toggleSynchronizedDubbing() {
+    if (ytDubMode) {
+      stopYouTubeDubMode();
+      restoreOriginalVolume();
+      return;
+    }
     if (dubActive) {
       stopDubbing(true);
       return;
     }
+    // Idée Olivier : si YouTube a déjà doublé dans la langue choisie,
+    // conserver ce doublage (souvent plus proche de la voix du créateur,
+    // immédiat, zéro crédit) au lieu de générer par-dessus.
+    if (!forceViraltorRef.current) {
+      const ytTrack = detectYouTubeDubTrack(dubLang);
+      if (ytTrack && activateYouTubeDubMode(ytTrack)) return;
+    }
     await startDubbing(dubLang, 0);
+  }
+
+  function forceViraltorDubbing() {
+    forceViraltorRef.current = true;
+    stopYouTubeDubMode();
+    void startDubbing(dubLang, 0);
   }
 
   /**
@@ -1819,6 +1931,7 @@ export function VideoWorkspaceModal({
   function handleSwitchDubLang(next: string) {
     if (next === dubLang) return;
     const wasDubbing = dubActive || dubLoading;
+    const wasYtDub = ytDubModeRef.current;
     const prevEntry = segmentsByLangRef.current.get(dubSegmentsCacheKey(dubLang));
     const mergedPrev = cleanCachedDubSegments([
       ...(prevEntry?.segments ?? []),
@@ -1868,6 +1981,9 @@ export function VideoWorkspaceModal({
     // l'utilisateur n'a pas à recliquer « Doubler ».
     if (wasDubbing) {
       void startDubbing(next, 0);
+    } else if (wasYtDub && !forceViraltorRef.current) {
+      const ytTrack = detectYouTubeDubTrack(next);
+      if (ytTrack) activateYouTubeDubMode(ytTrack);
     }
   }
 
@@ -2226,6 +2342,25 @@ export function VideoWorkspaceModal({
               )}
             </div>
 
+            {ytDubMode && (
+              <div className="mt-3 rounded-2xl border border-sky-500/30 bg-sky-500/8 px-4 py-2.5">
+                <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                  <Headphones className="h-3.5 w-3.5" />
+                  {t.ytDubDetected} ({dubLang.toUpperCase()})
+                </p>
+                <p className="mt-1 text-xs font-medium leading-relaxed text-slate-800 dark:text-slate-100">
+                  {t.ytDubActiveNote}
+                </p>
+                <button
+                  type="button"
+                  onClick={forceViraltorDubbing}
+                  className="mt-2 inline-flex min-h-[44px] items-center rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-bold text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
+                >
+                  {t.ytDubForceBtn}
+                </button>
+              </div>
+            )}
+
             {/* Sous-titre doublé synchronisé en direct */}
             {dubActive && (
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
@@ -2479,7 +2614,7 @@ export function VideoWorkspaceModal({
                         <Loader2 className="h-4 w-4 animate-spin" />
                         {t.dubPreparingTitle} ({dubProgress} %)…
                       </>
-                    ) : dubActive ? (
+                    ) : dubActive || ytDubMode ? (
                       <>
                         <VolumeX className="h-4 w-4" />
                         {t.dubDeactivateBtn}
