@@ -398,6 +398,7 @@ export function VideoWorkspaceModal({
       // Niveau STRICTEMENT celui du curseur utilisateur : jamais
       // augmenté ni réduit automatiquement par l'outil (règle Olivier).
       if (ytAutoDubMutedRef.current && !ytAutoDubOverrideRef.current) {
+        player.mute();
         player.setVolume?.(0);
         player.mute();
         return;
@@ -407,6 +408,7 @@ export function VideoWorkspaceModal({
         // Curseur à 0 = volume 0 ET mute (audit 28/12 : mute seul
         // laissait le volume précédent, souvent 100 %, redevenir
         // audible si le lecteur désactivait le mute au play).
+        player.mute();
         player.setVolume?.(0);
         player.mute();
       } else {
@@ -511,25 +513,29 @@ export function VideoWorkspaceModal({
     setYtAutoDubMuted(detected);
   }
 
-  // Ducking CONTINU : pendant la préparation comme pendant la lecture,
-  // l'original reste baissé (réappliqué régulièrement, car le lecteur
-  // réinitialise parfois le volume au play/seek/changement d'état).
+  // Ducking CONTINU (watchdog sur refs, pas sur l'état React) :
+  // pendant la préparation comme pendant la lecture, l'original reste
+  // EXACTEMENT au niveau du curseur. L'ancien effet dépendait de
+  // dubLoading/dubActive : dès que dubLoading repassait à false en fin
+  // de préparation partielle (finally) alors que le mode doublage
+  // continuait en arrière-plan, plus rien ne réappliquait le niveau ni
+  // ne tenait la vidéo en pause — original audible ~25 s curseur à 0
+  // au retest. Ici, tant que dubModeRef est vrai, on réapplique toutes
+  // les 250 ms et on tient la pause de préparation ; un reset volume
+  // du lecteur au play/seek/buffering ne survit pas au prochain tick.
   useEffect(() => {
-    if (!dubLoading && !dubActive) return;
-    applyDucking();
     const iv = setInterval(() => {
-      if (dubModeRef.current) applyDucking();
-      // Préparation initiale : vidéo tenue en pause tant que le doublage
-      // n'est pas prêt (règle Olivier : si le doublage d'une séquence
-      // n'est pas fait, la vidéo s'arrête, puis continue quand il est
-      // résolu) — jamais l'original seul qui avance pendant l'attente.
-      if (dubLoading && !dubActiveRef.current) {
-        try { ytPlayerRef.current?.pauseVideo(); } catch { /* ignore */ }
+      if (closedRef.current) return;
+      if (dubModeRef.current) {
+        applyDucking();
+        if (!dubActiveRef.current) {
+          try { ytPlayerRef.current?.pauseVideo(); } catch { /* ignore */ }
+        }
       }
-    }, 400);
+    }, 250);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dubLoading, dubActive]);
+  }, []);
 
   // Fin interne (erreur, aucune parole) : l'original reste EXACTEMENT au
   // niveau du curseur choisi par l'utilisateur. Aucune restauration
@@ -1175,7 +1181,13 @@ export function VideoWorkspaceModal({
         prevVolumeRef.current = ytPlayerRef.current?.getVolume?.() ?? 100;
       }
       startPos = ytPlayerRef.current?.getCurrentTime() ?? 0;
+      // Niveau du curseur appliqué AVANT pause et sonde : la sonde
+      // dure jusqu'à ~2,5 s et loadModule peut réveiller le lecteur ;
+      // l'original ne doit jamais être audible à pleine voix pendant
+      // ce temps si le curseur est à 0.
+      applyDucking();
       ytPlayerRef.current?.pauseVideo();
+      applyDucking();
       await probeYtAutoDub(lang);
       // Ducking dès la préparation : si la lecture reprend, l'original
       // n'est jamais à pleine voix sous le doublage.
