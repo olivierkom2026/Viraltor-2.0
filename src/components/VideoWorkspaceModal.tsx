@@ -479,7 +479,6 @@ export function VideoWorkspaceModal({
           modestbranding: 1,
           cc_load_policy: 0,
           cc_lang_pref: targetLang,
-          hl: targetLang,
         },
         events: {
           onReady: (e: { target: YTPlayerInstance }) => {
