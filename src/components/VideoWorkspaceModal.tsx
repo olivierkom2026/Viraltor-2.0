@@ -1939,10 +1939,10 @@ export function VideoWorkspaceModal({
                     type="button"
                     onClick={toggleSynchronizedDubbing}
                     disabled={dubLoading}
-                    className={`mt-3 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-xs font-bold text-white sm:min-h-0 sm:py-2.5 shadow-md transition-all disabled:opacity-60 ${
+                    className={`mt-3 inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border-2 px-4 py-3.5 text-sm font-extrabold text-white shadow-lg transition-colors sm:min-h-[48px] sm:py-3 ${
                       dubActive
-                        ? "bg-gradient-to-r from-emerald-600 to-teal-500 hover:opacity-95"
-                        : "bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:opacity-95"
+                        ? "border-rose-300 bg-rose-600 opacity-100 hover:bg-rose-500 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-rose-300"
+                        : "border-blue-300 bg-[#1D4ED8] opacity-100 hover:bg-[#2563EB] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-300 disabled:cursor-wait disabled:bg-[#1E40AF] disabled:opacity-100"
                     }`}
                   >
                     {dubLoading ? (
