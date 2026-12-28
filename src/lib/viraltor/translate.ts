@@ -33,10 +33,17 @@ export type TranslatableResult = {
  * pendant la progression).
  */
 export function isTitleTranslated(
-  v: Pick<TranslatableResult, "originalTitle" | "translatedTitle" | "isTranslated" | "translatedLang">,
+  v: Pick<TranslatableResult, "originalTitle" | "originalLang" | "translatedTitle" | "isTranslated" | "translatedLang">,
   lang: string
 ): boolean {
   if (!v.isTranslated) return false;
+  // Déjà dans la langue cible à l'origine : pas un titre traduit.
+  if (
+    v.originalLang &&
+    v.originalLang.toLowerCase().slice(0, 2) === lang.toLowerCase().slice(0, 2)
+  ) {
+    return false;
+  }
   if (!v.translatedTitle?.trim()) return false;
   if (v.translatedTitle.trim().toLowerCase() === v.originalTitle.trim().toLowerCase()) {
     return false;

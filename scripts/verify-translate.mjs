@@ -117,6 +117,14 @@ console.log("verify-translate: OK (50/50 titres, lots, cache, déduplication)");
     isTitleTranslated({ ...base, translatedTitle: "Productos ganadores", translatedLang: "es" }, "es"),
     true
   );
+  assert.equal(
+    isTitleTranslated(
+      { ...base, originalLang: "es", translatedTitle: "Productos ganadores", translatedLang: "es" },
+      "es"
+    ),
+    false,
+    "déjà en espagnol à l'origine : pas de badge traduit"
+  );
   const applied = applyTranslations(
     [{ ...results[0], translatedLang: "fr" }],
     new Map([[results[0].videoId, { videoId: results[0].videoId, translatedTitle: "Productos", aiSummary: "Resumen", sentimentReason: "Opinión" }]]),
