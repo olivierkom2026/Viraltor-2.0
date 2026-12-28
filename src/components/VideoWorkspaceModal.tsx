@@ -49,6 +49,7 @@ import {
   segmentKey,
 } from "@/lib/viraltor/dub-playback";
 import { extendRegistryWithSegments, mergeSpeakers } from "@/lib/viraltor/speakers";
+import { assessYtAutoDub } from "@/lib/viraltor/yt-autodub";
 import {
   dubExportFilename,
   encodeWavPcm16,
@@ -130,6 +131,12 @@ type YTPlayerInstance = {
   setVolume?: (volume: number) => void;
   getVolume?: () => number;
   unloadModule?: (module: string) => void;
+  // Méthodes non documentées, exposées par certains lecteurs seulement :
+  // sonde prudente du doublage automatique YouTube (voir yt-autodub.ts).
+  getAvailableAudioTracks?: () => Array<{ languageCode?: string; id?: string }>;
+  getAudioTrack?: () => { languageCode?: string; id?: string } | null;
+  getOption?: (module: string, option: string) => unknown;
+  getVideoData?: () => { title?: string } | null;
   playVideo: () => void;
   pauseVideo: () => void;
   destroy: () => void;
@@ -258,6 +265,12 @@ export function VideoWorkspaceModal({
   const [origVolume, setOrigVolume] = useState(12);
   const [dubVolume, setDubVolume] = useState(100);
   const origVolumeRef = useRef(12);
+  // Choix Olivier 28/12 : original à 0 % UNIQUEMENT si YouTube double
+  // déjà la vidéo dans la langue cible (écho évité). Partout ailleurs,
+  // curseur actif/réglable comme avant. Réactivation manuelle possible.
+  const [ytAutoDubMuted, setYtAutoDubMuted] = useState(false);
+  const ytAutoDubMutedRef = useRef(false);
+  const ytAutoDubOverrideRef = useRef(false);
   const dubVolumeRef = useRef(100);
   const prevVolumeRef = useRef<number | null>(null);
   const [dubProgress, setDubProgress] = useState(0);
@@ -369,6 +382,11 @@ export function VideoWorkspaceModal({
     try {
       // Niveau STRICTEMENT celui du curseur utilisateur : jamais
       // augmenté ni réduit automatiquement par l'outil (règle Olivier).
+      if (ytAutoDubMutedRef.current && !ytAutoDubOverrideRef.current) {
+        player.setVolume?.(0);
+        player.mute();
+        return;
+      }
       const v = Math.min(100, Math.max(0, origVolumeRef.current));
       if (v <= 0) {
         player.mute();
@@ -379,6 +397,45 @@ export function VideoWorkspaceModal({
     } catch {
       // ignore
     }
+  }
+
+  /**
+   * Sonde le doublage automatique YouTube dans `lang` (signaux prudents,
+   * voir yt-autodub.ts : l'API iframe ne prouve jamais la piste servie).
+   * Détecté/probable -> original coupé pendant le doublage Viraltor
+   * uniquement ; curseur conservé et restauré dès l'arrêt/la bascule.
+   */
+  function probeYtAutoDub(lang: string) {
+    ytAutoDubOverrideRef.current = false;
+    let detected = false;
+    try {
+      const player = ytPlayerRef.current;
+      const audioTrackLangs: string[] = [];
+      for (const tr of player?.getAvailableAudioTracks?.() ?? []) {
+        if (tr?.languageCode) audioTrackLangs.push(tr.languageCode);
+      }
+      const current = player?.getAudioTrack?.();
+      if (current?.languageCode) audioTrackLangs.push(current.languageCode);
+      const captionTrackLangs: string[] = [];
+      const tracklist = player?.getOption?.("captions", "tracklist");
+      if (Array.isArray(tracklist)) {
+        for (const tr of tracklist as Array<{ languageCode?: string }>) {
+          if (tr?.languageCode) captionTrackLangs.push(tr.languageCode);
+        }
+      }
+      detected = assessYtAutoDub({
+        targetLang: lang,
+        originalLang: video.originalLang,
+        audioTrackLangs,
+        captionTrackLangs,
+        playerTitle: player?.getVideoData?.()?.title ?? null,
+        originalTitle: video.originalTitle,
+      }).detected;
+    } catch {
+      detected = false;
+    }
+    ytAutoDubMutedRef.current = detected;
+    setYtAutoDubMuted(detected);
   }
 
   // Ducking CONTINU : pendant la préparation comme pendant la lecture,
@@ -406,6 +463,10 @@ export function VideoWorkspaceModal({
   // autonome vers 100 % — l'outil ne touche jamais au volume tout seul.
   function keepUserVolumeLevel() {
     dubModeRef.current = false;
+    // Fin du doublage : le curseur reprend exactement sa position.
+    ytAutoDubMutedRef.current = false;
+    ytAutoDubOverrideRef.current = false;
+    setYtAutoDubMuted(false);
     prevVolumeRef.current = null;
     const player = ytPlayerRef.current;
     if (!player) return;
@@ -711,18 +772,9 @@ export function VideoWorkspaceModal({
         return;
       }
 
-      // Ducking maintenu : original baissé sous la voix, jamais coupé sauf curseur à 0
-      try {
-        const v = Math.min(100, Math.max(0, origVolumeRef.current));
-        if (v <= 0) {
-          if (typeof player.isMuted === "function" && !player.isMuted()) player.mute();
-        } else {
-          if (typeof player.isMuted === "function" && player.isMuted()) player.unMute();
-          player.setVolume?.(v);
-        }
-      } catch {
-        // ignore
-      }
+      // Ducking maintenu au niveau du curseur (ou 0 % si YouTube double
+      // déjà dans la langue cible, choix Olivier, réactivation possible)
+      applyDucking();
 
       // Si l'utilisateur recule manuellement (> 2.5 s), on ré-autorise les répliques à partir de curTime
       if (curTime < lastTimeRef.current - 2.5) {
@@ -1030,6 +1082,7 @@ export function VideoWorkspaceModal({
       }
       startPos = ytPlayerRef.current?.getCurrentTime() ?? 0;
       ytPlayerRef.current?.pauseVideo();
+      probeYtAutoDub(lang);
       // Ducking dès la préparation : si la lecture reprend, l'original
       // n'est jamais à pleine voix sous le doublage.
       applyDucking();
@@ -2309,7 +2362,7 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · {t.originalVolumeLabel} {origVolume} %
+                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · {t.originalVolumeLabel} {ytAutoDubMuted ? 0 : origVolume} %
                   {dubPreparingMore && (
                     <span className="ml-2 normal-case tracking-normal text-slate-500 dark:text-slate-400">
                       · {dubStatusText} ({dubProgress} %)
@@ -2570,7 +2623,13 @@ export function VideoWorkspaceModal({
                     )}
                   </button>
 
-                  {(dubActive || dubLoading) && (
+                  {/* Curseurs toujours visibles : l'utilisateur peut baisser
+                      l'original (même à 0) AVANT de cliquer doublage ; le
+                      niveau mis est conservé exactement, jamais remis à
+                      12 % au lancement/bascule/arrêt (règle Olivier).
+                      L'analyse/doublage en arrière-plan est indépendante
+                      du volume de lecture : même à zéro, Viraltor double. */}
+                  {(
                     <div className="mt-3 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
                         🔊 {t.originalVolumeLabel} · {origVolume} %
@@ -2580,7 +2639,11 @@ export function VideoWorkspaceModal({
                           max={60}
                           step={1}
                           value={origVolume}
-                          onChange={(e) => setOrigVolume(Number(e.target.value))}
+                          onChange={(e) => {
+                            // Bouger le curseur = réactivation manuelle de l'original
+                            ytAutoDubOverrideRef.current = true;
+                            setOrigVolume(Number(e.target.value));
+                          }}
                           aria-label={t.originalVolumeLabel}
                           className="mt-1 w-full accent-[#2563EB]"
                         />
@@ -2600,6 +2663,25 @@ export function VideoWorkspaceModal({
                     </div>
                   )}
 
+                  {ytAutoDubMuted && (dubActive || dubLoading) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+                      <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                        {t.ytAutoDubMutedNote.replace("{lang}", dubLang.toUpperCase())}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ytAutoDubOverrideRef.current = true;
+                          setYtAutoDubMuted(false);
+                          ytAutoDubMutedRef.current = false;
+                          applyDucking();
+                        }}
+                        className="shrink-0 rounded-lg border border-amber-500/50 px-2 py-1 text-[11px] font-bold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                      >
+                        {t.ytAutoDubReactivateBtn}
+                      </button>
+                    </div>
+                  )}
 
                   {(dubActive || dubSegments.length > 0) && (
                     <button
