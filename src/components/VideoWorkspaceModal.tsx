@@ -863,6 +863,11 @@ export function VideoWorkspaceModal({
       );
 
       if (idx === -1 || idx === currentSegIdxRef.current) {
+        // Trou de script : sous-titre de préparation honnête plutôt que
+        // la dernière réplique figée (retest dialogue cache partiel).
+        if (idx === -1 && !coveringSeg && !dubScriptDoneRef.current) {
+          setCurrentCaption(`${t.dubPreparingTitle} (${dubLang.toUpperCase()})…`);
+        }
         return;
       }
 
@@ -1079,10 +1084,29 @@ export function VideoWorkspaceModal({
     // Segments partiels (bascule pendant la préparation) : le script
     // n'est « terminé » que si l'entrée en cache est complète.
     let scriptDone = Boolean(cachedEntry?.complete);
+    // Cache « complet » mais tronqué (retest dialogue 1:34 : FR jusqu'à
+    // 0:55 puis anglais jusqu'à la fin, sous-titre figé) : si les
+    // segments ne couvrent pas jusqu'à près de la fin réelle, le script
+    // n'est PAS terminé — les tranches manquantes seront régénérées et
+    // la pause de recalage annoncée prendra le relais, jamais l'anglais
+    // seul en silence.
+    const cachedMaxEnd = allSegments.reduce((mx, seg) => Math.max(mx, seg.endSec), 0);
+    if (scriptDone && cachedMaxEnd < totalSec - 20) {
+      scriptDone = false;
+      if (cachedEntry) {
+        segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
+          segments: allSegments,
+          profile: cachedEntry.profile,
+          complete: false,
+        });
+      }
+    }
     dubScriptDoneRef.current = scriptDone;
     coveredRangesRef.current = scriptDone
       ? [{ start: 0, end: totalSec }]
-      : [];
+      : cachedMaxEnd > 0
+        ? [{ start: 0, end: cachedMaxEnd }]
+        : [];
     let noSpeechChunks = 0;
     let activated = false;
     // Compteur initialisé depuis le cache audio : une bascule de langue
@@ -1507,13 +1531,22 @@ export function VideoWorkspaceModal({
       ];
       const subsetMode =
         failedTranslateRanges.length > 0 && allSegments.length > 0;
+      const maxSegEndNow = allSegments.reduce(
+        (mx, seg) => Math.max(mx, seg.endSec),
+        0
+      );
       const chunksToGenerate = subsetMode
         ? chunkOrder.filter((c) =>
             failedTranslateRanges.some(
               (r) => r.start < (c + 1) * chunkLen && r.end > c * chunkLen
             )
           )
-        : chunkOrder;
+        : allSegments.length > 0 && maxSegEndNow < totalSec - 20
+          ? // Script partiel (cache tronqué) : régénérer uniquement les
+            // tranches du trou (avec chevauchement de contexte), quota
+            // gratuit préservé, au lieu de tout régénérer ou d'abandonner.
+            chunkOrder.filter((c) => (c + 1) * chunkLen > maxSegEndNow - 30)
+          : chunkOrder;
       // Génération continue jusqu'à la fin RÉELLE de la vidéo : les
       // tranches en échec (quota transitoire…) sont retentées en
       // arrière-plan pendant la lecture, jamais abandonnées en silence
