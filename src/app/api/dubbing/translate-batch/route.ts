@@ -48,8 +48,6 @@ Règles strictes :
 - Garde EXACTEMENT le même nombre de blocs et les mêmes startSec / endSec.
 - Calibre chaque traduction à la durée (endSec - startSec) : environ 2,3 mots par seconde.
 - NE RÉPÈTE JAMAIS une phrase déjà dite dans le bloc précédent.
-- REGISTRE CONSTANT : un seul registre d'adresse pour tous les blocs et toute la vidéo (par défaut vouvoiement « vous » face au public ; tutoiement « tu » seulement si l'original tutoie explicitement). Interdit d'alterner tu/vous entre blocs. Même règle pour es usted/tú, de Sie/du, pt você/tu, it Lei/tu.
-- NOMS PROPRES : jamais traduits ni francisés (ex. « Ip Man », « National Enquirer » restent tels quels), écrits pour être prononcés au plus près de l'original.
 - Pas de markdown, pas de guillemets superflus.
 Réponds STRICTEMENT en JSON : {"segments":[{"startSec":0,"endSec":15,"text":"..."}]}`,
     prompt: JSON.stringify(batch),
