@@ -696,7 +696,8 @@ export default function ViraltorWorkspacePage() {
               onClick={toggleSidebarCollapsed}
               title={sidebarCollapsed ? authT.expandMenu : authT.collapseMenu}
               aria-label={sidebarCollapsed ? authT.expandMenu : authT.collapseMenu}
-              className="hidden rounded-xl border border-slate-200/80 bg-slate-50/80 p-1.5 text-slate-500 transition-colors hover:border-[#2563EB]/40 hover:bg-[#2563EB]/10 hover:text-[#2563EB] lg:inline-flex dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-400 dark:hover:border-[#38BDF8]/40 dark:hover:text-[#38BDF8]"
+              aria-expanded={!sidebarCollapsed}
+              className="hidden min-h-11 min-w-11 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50/80 p-2.5 text-slate-500 transition-colors hover:border-[#2563EB]/40 hover:bg-[#2563EB]/10 hover:text-[#2563EB] lg:inline-flex dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-400 dark:hover:border-[#38BDF8]/40 dark:hover:text-[#38BDF8]"
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -944,7 +945,7 @@ export default function ViraltorWorkspacePage() {
               type="button"
               onClick={() => setAuthModalOpen(true)}
               title={authT.signInBtn}
-              className={`flex w-full items-center rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/5 py-2 text-xs font-bold text-[#2563EB] transition-colors hover:bg-[#2563EB] hover:text-white dark:border-[#38BDF8]/30 dark:bg-[#38BDF8]/10 dark:text-[#38BDF8] dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 ${
+              className={`flex w-full items-center rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/5 py-2.5 text-sm font-bold text-[#2563EB] transition-colors hover:bg-[#2563EB] hover:text-white dark:border-[#38BDF8]/30 dark:bg-[#38BDF8]/10 dark:text-[#38BDF8] dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 ${
                 sidebarCollapsed ? "justify-center px-0" : "justify-between px-3"
               }`}
             >
@@ -992,6 +993,25 @@ export default function ViraltorWorkspacePage() {
               )}
             </button>
           </div>
+        </header>
+
+        {/* Topbar desktop : compte toujours visible, même sidebar repliée */}
+        <header className="sticky top-0 z-30 hidden items-center justify-end gap-2 border-b border-slate-200/70 bg-white/85 px-6 py-2.5 backdrop-blur-md lg:flex dark:border-slate-800/80 dark:bg-[#070B14]/85">
+          {authUser ? (
+            <span className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-800 dark:text-slate-200">
+              <Cloud className="h-3.5 w-3.5 text-emerald-500" />
+              {userProfile?.fullName || authUser.email}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2 text-xs font-bold text-white shadow-sm transition-opacity hover:opacity-95"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              {authT.signInBtn}
+            </button>
+          )}
         </header>
 
         <main

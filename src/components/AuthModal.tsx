@@ -2,7 +2,10 @@
 
 import { useState } from "react";
 import { X, Mail, Lock, User, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
-import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
+import {
+  getSupabaseBrowserClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase/browser";
 import { getAuthDict } from "@/lib/viraltor/auth-i18n";
 import { ViraltorLogo } from "./ViraltorLogo";
 
@@ -20,6 +23,13 @@ export function AuthModal({
   initialMode?: AuthMode;
 }) {
   const d = getAuthDict(uiLang);
+  const configured = isSupabaseConfigured();
+  const configError =
+    uiLang === "fr"
+      ? "Connexion non configurée sur ce déploiement : les variables NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY doivent être définies dans Vercel, puis le site redéployé."
+      : uiLang === "es"
+        ? "Inicio de sesión no configurado en este despliegue: define NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY en Vercel y vuelve a desplegar."
+        : "Sign-in is not configured on this deployment: set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in Vercel, then redeploy.";
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -37,7 +47,7 @@ export function AuthModal({
 
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
-      setError(d.genericError);
+      setError(configError);
       return;
     }
 
@@ -83,7 +93,7 @@ export function AuthModal({
     setError(null);
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
-      setError(d.genericError);
+      setError(configError);
       return;
     }
     setLoading(true);
@@ -168,6 +178,13 @@ export function AuthModal({
             >
               {d.tabSignUp}
             </button>
+          </div>
+        )}
+
+        {!configured && (
+          <div className="mb-4 flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-400">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{configError}</span>
           </div>
         )}
 
@@ -258,7 +275,7 @@ export function AuthModal({
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !configured}
             className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] py-2.5 text-xs font-bold text-white shadow-md transition-opacity hover:opacity-95 disabled:opacity-60"
           >
             {loading && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -294,7 +311,7 @@ export function AuthModal({
             <button
               type="button"
               onClick={handleGoogle}
-              disabled={loading}
+              disabled={loading || !configured}
               className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
