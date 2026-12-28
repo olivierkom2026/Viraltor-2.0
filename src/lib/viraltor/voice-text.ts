@@ -41,8 +41,8 @@ export function dedupeRepeatedPhrases(text: string): string {
 
   // Clause de >= 4 mots répétée immédiatement (boucle TTS/LLM typique)
   const words = out.split(" ");
-  # Clause courte (>= 3 mots) répétée immédiatement : retest Kevin
-  # Trudeau, phrases courtes redites x3-5 que le seuil de 4 mots laissait passer.
+  // Clause courte (>= 3 mots) répétée immédiatement : retest Kevin
+  // Trudeau, phrases courtes redites x3-5 que le seuil de 4 mots laissait passer.
   for (let size = Math.min(12, Math.floor(words.length / 2)); size >= 3; size--) {
     let changed = true;
     while (changed) {
