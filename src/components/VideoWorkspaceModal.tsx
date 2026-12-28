@@ -461,7 +461,7 @@ export function VideoWorkspaceModal({
           captionsLoadedForProbe = false;
         }
       }
-      const deadline = Date.now() + 4000;
+      const deadline = Date.now() + 2500;
       // Signaux accumulés sur toute la fenêtre : une lecture partielle
       // (liste captions chargée avant le titre/piste courante) ne doit
       // pas faire conclure trop tôt. Gestion automatique (Olivier
@@ -504,7 +504,19 @@ export function VideoWorkspaceModal({
           translatedTitle: video.translatedTitle,
         });
         detected = assessment.detected;
-        if (detected || Date.now() >= deadline) break;
+        // loadModule peut réveiller le lecteur : réappliquer le niveau
+        // exact du curseur et la pause à chaque passage de sonde
+        // (fragments originaux audibles curseur à 0, retest 28/12).
+        if (dubModeRef.current) {
+          applyDucking();
+          try { player?.pauseVideo(); } catch { /* ignore */ }
+          applyDucking();
+        }
+        // Signaux complets et négatifs : ne pas attendre toute la
+        // fenêtre (la sonde accumulative à 4 s retardait chaque
+        // démarrage sans rien apprendre de plus).
+        const signalsComplete = accCaptions.size > 0 && Boolean(accPlayerTitle);
+        if (detected || signalsComplete || Date.now() >= deadline) break;
         // Attendre onApiChange (module prêt) ou 300 ms, puis relire.
         await Promise.race([
           new Promise<void>((resolve) => {
@@ -1204,7 +1216,9 @@ export function VideoWorkspaceModal({
     lastDubFailureRef.current = null;
     setDubProgress(0);
     setDubStatusText(`${t.dubPreparingTitle} (${lang.toUpperCase()})…`);
-    origVolumeRef.current = origVolume;
+    // Position réelle du curseur = ref mise à jour dès que
+    // l'utilisateur le bouge ; ne pas l'écraser par un état React
+    // possiblement périmé (curseur à 0 redevenu audible).
 
     let startPos = 0;
     try {
@@ -1451,6 +1465,11 @@ export function VideoWorkspaceModal({
         if (!covered) return;
       }
       activated = true;
+      // Ref synchrone AVANT playVideo : le watchdog (250 ms) lisait
+      // dubActiveRef encore faux (effet React en retard) et remettait
+      // la vidéo en pause juste après l'activation.
+      dubActiveRef.current = true;
+      dubModeRef.current = true;
       setDubLoading(false);
       setDubPreparingMore(!scriptDone || readyCount < allSegments.length);
       currentSegIdxRef.current = -1;
@@ -2119,14 +2138,13 @@ export function VideoWorkspaceModal({
           lastPlayedStartRef.current = fb.position;
           lastTimeRef.current = fb.position;
           dubModeRef.current = true;
+          dubActiveRef.current = true;
           setDubLoading(false);
           setDubActive(true);
           setDubError(
-            activeLang === "fr"
-              ? `Bascule vers ${lang.toUpperCase()} impossible pour le moment : doublage ${fb.lang.toUpperCase()} conservé.`
-              : activeLang === "es"
-                ? `Cambio a ${lang.toUpperCase()} no disponible ahora: se mantiene el doblaje ${fb.lang.toUpperCase()}.`
-                : `Switch to ${lang.toUpperCase()} unavailable right now: keeping ${fb.lang.toUpperCase()} dubbing.`
+            t.dubSwitchKeptMsg
+              .replace("{to}", lang.toUpperCase())
+              .replace("{from}", fb.lang.toUpperCase())
           );
           try {
             ytPlayerRef.current?.seekTo(fb.position, true);
@@ -3013,7 +3031,7 @@ export function VideoWorkspaceModal({
                           onClick={() => void startDubbing(dubLang, 0)}
                           className="shrink-0 rounded-lg border border-red-300 px-2 py-1 text-[11px] font-bold text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950"
                         >
-                          {activeLang === "fr" ? "Réessayer" : activeLang === "es" ? "Reintentar" : "Retry"}
+                          {t.dubRetryBtn}
                         </button>
                       )}
                     </div>
