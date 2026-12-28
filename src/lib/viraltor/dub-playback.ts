@@ -41,6 +41,20 @@ export function segmentKey(seg: PlaybackSegment): string {
 }
 
 /**
+ * Identité de LECTURE (anti-rejeu) : timecode arrondi + intervenant,
+ * SANS le texte. Cause racine des répétitions ×4-5 (retest 28/12) :
+ * segmentKey inclut le texte ; quand une tranche arrivait et que la
+ * liste était renormalisée (texte/startSec légèrement modifiés), la clé
+ * changeait, l'ensemble des segments déjà lus ne reconnaissait plus le
+ * segment, et il était rejoué. La clé de lecture ne dépend que du
+ * moment et de la voix : un passage ne peut être lu qu'une fois.
+ */
+export function playedSegmentKey(seg: PlaybackSegment): string {
+  const bucket = Math.round(seg.startSec * 2) / 2;
+  return `${bucket.toFixed(1)}|${seg.speakerId ?? "S1"}`;
+}
+
+/**
  * Normalise une liste de segments pour la lecture : tri par timecode,
  * suppression des doublons (chevauchement temporel important OU texte
  * quasi identique adjacent), fins bornées pour ne jamais chevaucher.
@@ -86,18 +100,24 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
       ) {
         continue;
       }
-      // Même texte quasi identique qu'un des 3 segments précédents,
-      // même avec un intervenant différent mal attribué, à moins de
-      // 15 s : une seule occurrence est conservée.
-      const recentDup = out
-        .slice(-3)
-        .some(
-          (r) =>
-            seg.startSec - r.endSec < 15 &&
-            seg.startSec >= r.startSec &&
-            isNearDuplicateText(r.text, seg.text)
-        );
+      // Même texte quasi identique qu'un segment récent (fenêtre 30 s,
+      // pas seulement les 3 précédents : le script peut intercaler des
+      // variantes), même intervenant mal attribué : une seule occurrence.
+      const recentDup = out.some(
+        (r) =>
+          seg.startSec - r.endSec < 30 &&
+          seg.startSec >= r.startSec &&
+          isNearDuplicateText(r.text, seg.text)
+      );
       if (recentDup) continue;
+      // Même moment + même voix qu'un segment déjà gardé (doublon de
+      // tranche avec texte reformulé) : un seul passage lu.
+      const sameSlot = out.some(
+        (r) =>
+          Math.abs(r.startSec - seg.startSec) < 1.5 &&
+          (r.speakerId ?? "") === (seg.speakerId ?? "")
+      );
+      if (sameSlot) continue;
       // Chevauchement léger entre intervenants différents : on borne la fin
       // du précédent au début du suivant, ordre strict garanti.
       if (seg.startSec < prev.endSec) {
@@ -121,6 +141,7 @@ export function canPlaySegment(
   playedKeys: ReadonlySet<string>,
   lastPlayedStartSec: number
 ): boolean {
+  if (playedKeys.has(playedSegmentKey(seg))) return false;
   if (playedKeys.has(segmentKey(seg))) return false;
   if (seg.startSec < lastPlayedStartSec - 0.01) return false;
   return true;

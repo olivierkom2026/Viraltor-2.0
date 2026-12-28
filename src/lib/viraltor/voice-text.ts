@@ -68,7 +68,7 @@ export function isNearDuplicateText(a: string, b: string): boolean {
   const shorter = wa.length <= wb.length ? wa : wb;
   const longer = wa.length <= wb.length ? wb : wa;
   // Contenance : la courte est incluse dans la longue et presque aussi longue
-  if (shorter.length >= 4 && shorter.length / longer.length >= 0.85) {
+  if (shorter.length >= 4 && shorter.length / longer.length >= 0.7) {
     const longerJoined = ` ${longer.join(" ")} `;
     if (longerJoined.includes(` ${shorter.join(" ")} `)) return true;
   }
@@ -80,7 +80,12 @@ export function isNearDuplicateText(a: string, b: string): boolean {
     if (setB.has(w)) intersection++;
   });
   const union = setA.size + setB.size - intersection;
-  return union > 0 && intersection / union >= 0.92;
+  return union > 0 && intersection / union >= 0.8;
+}
+
+/** Empreinte normalisée d'une réplique, pour la garde anti-rejeu à la lecture. */
+export function textFingerprint(text: string): string {
+  return normalizeWords(text).join(" ");
 }
 
 export type TimedTextSegment = {
