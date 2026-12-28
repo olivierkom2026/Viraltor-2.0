@@ -44,18 +44,54 @@ export async function POST(request: NextRequest) {
       ? `https://www.youtube.com/watch?v=${videoId}`
       : undefined;
 
+  // Fallback localisé, sans réinjecter résumé/raison dans une autre
+  // langue (retest 28/12 : points clés ES affichés avec interface FR).
+  const FALLBACKS: Record<string, { takeaways: string[]; steps: string[]; voice: string }> = {
+    fr: {
+      takeaways: [
+        "Cette vidéo a été classée parmi les meilleures solutions mondiales par Viraltor.",
+        "Les retours de la communauté confirment la pertinence de cette approche.",
+        "Active le doublage dans le lecteur pour suivre chaque étape en direct.",
+      ],
+      steps: [
+        "Regarde les points clés ci-dessus avant de lancer la vidéo.",
+        "Note les outils ou méthodes cités pendant le visionnage.",
+        "Applique immédiatement la première étape sur ton propre projet.",
+      ],
+      voice: "Voici une solution classée parmi les meilleures par Viraltor. Active le doublage pour la suivre dans ta langue.",
+    },
+    es: {
+      takeaways: [
+        "Este video fue clasificado entre las mejores soluciones mundiales por Viraltor.",
+        "Los comentarios de la comunidad confirman la pertinencia de este enfoque.",
+        "Activa el doblaje en el reproductor para seguir cada paso en directo.",
+      ],
+      steps: [
+        "Revisa los puntos clave anteriores antes de reproducir el video.",
+        "Anota las herramientas o métodos mencionados durante la visualización.",
+        "Aplica de inmediato el primer paso en tu propio proyecto.",
+      ],
+      voice: "Esta es una solución clasificada entre las mejores por Viraltor. Activa el doblaje para seguirla en tu idioma.",
+    },
+    en: {
+      takeaways: [
+        "This video was ranked among the best worldwide solutions by Viraltor.",
+        "Community feedback confirms this approach is relevant.",
+        "Turn on dubbing in the player to follow every step live.",
+      ],
+      steps: [
+        "Review the key takeaways above before playing the video.",
+        "Note the tools or methods mentioned while watching.",
+        "Apply the first step to your own project right away.",
+      ],
+      voice: "Here is a solution ranked among the best by Viraltor. Turn on dubbing to follow it in your language.",
+    },
+  };
+  const fb = FALLBACKS[targetLang] ?? FALLBACKS.en;
   const fallback = {
-    keyTakeaways: [
-      body.aiSummary || "Cette vidéo a été classée parmi les meilleures solutions mondiales par Viraltor.",
-      body.sentimentReason || "Les retours de la communauté confirment la pertinence de cette approche.",
-      "Active les sous-titres traduits dans le lecteur pour suivre chaque étape en direct.",
-    ],
-    actionSteps: [
-      "Regarde les points clés ci-dessus avant de lancer la vidéo.",
-      "Note les outils ou méthodes cités pendant le visionnage.",
-      "Applique immédiatement la première étape sur ton propre projet.",
-    ],
-    voiceScript: `${body.title || "Cette solution"}. ${body.aiSummary || ""} ${body.sentimentReason || ""}`.trim(),
+    keyTakeaways: fb.takeaways,
+    actionSteps: fb.steps,
+    voiceScript: fb.voice,
     provider: "fallback",
     watchedVideo: false,
   };

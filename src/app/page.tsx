@@ -1574,6 +1574,7 @@ export default function ViraltorWorkspacePage() {
         <VideoWorkspaceModal
           video={activeVideo}
           targetLang={selectedLang === "original" ? uiLang : selectedLang}
+          uiLang={uiLang}
           query={data?.query ?? query}
           isSaved={isVideoSaved(activeVideo.videoId)}
           enableAiChat={true}
