@@ -286,6 +286,11 @@ export function VideoWorkspaceModal({
   const [dubProgress, setDubProgress] = useState(0);
   const [dubStatusText, setDubStatusText] = useState("");
   const [dubError, setDubError] = useState<string | null>(null);
+  // Langue du message d'erreur de doublage = langue de DOUBLAGE
+  // choisie, pas langue d'interface (retest 28/12 : doublage ES,
+  // message quota resté en FR et bouton « Réessayer » au lieu de
+  // « Reintentar »). Libellés dans les 12 langues (i18n).
+  const [dubErrorLang, setDubErrorLang] = useState<string | null>(null);
   const [exportingDub, setExportingDub] = useState(false);
   const [exportDubMsg, setExportDubMsg] = useState<string | null>(null);
   const [speakerProfile, setSpeakerProfile] = useState<SpeakerProfile | null>(null);
@@ -819,12 +824,17 @@ export function VideoWorkspaceModal({
     };
   }, [video.videoId]);
 
-  function dubFailureMessage(): string {
+  function dubFailureMessage(lang: string = dubLangRef.current): string {
+    const d = getDict(lang);
     return lastDubFailureRef.current === "quota"
-      ? t.dubQuotaMsg
+      ? d.dubQuotaMsg
       : lastDubFailureRef.current === "network"
-        ? t.dubNetworkMsg
-        : t.dubErrorMsg;
+        ? d.dubNetworkMsg
+        : d.dubErrorMsg;
+  }
+  function showDubError(message: string, lang: string) {
+    setDubErrorLang(lang);
+    setDubError(message);
   }
 
   // Génère / met en cache la voix studio HD Gemini TTS (homme/femme + ton + rythme)
@@ -1213,6 +1223,7 @@ export function VideoWorkspaceModal({
     dubModeRef.current = true;
     setDubLoading(true);
     setDubError(null);
+    setDubErrorLang(null);
     lastDubFailureRef.current = null;
     setDubProgress(0);
     setDubStatusText(`${t.dubPreparingTitle} (${lang.toUpperCase()})…`);
@@ -2036,7 +2047,7 @@ export function VideoWorkspaceModal({
         // doublage fantôme, volume d'origine restauré, pas de retry.
         setDubSegments([]);
         setSpeakerProfile(null);
-        setDubError(t.dubNoSpeechMsg);
+        showDubError(getDict(lang).dubNoSpeechMsg, lang);
         setDubLoading(false);
         setDubPreparingMore(false);
         keepUserVolumeLevel();
@@ -2047,8 +2058,8 @@ export function VideoWorkspaceModal({
         await Promise.all(workers);
         return;
       }
-      if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage());
-      if (allSegments.length === 0) throw new Error(t.dubErrorMsg);
+      if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage(lang));
+      if (allSegments.length === 0) throw new Error(getDict(lang).dubErrorMsg);
 
       const finalProfile: SpeakerProfile = detectedProfile ?? {
         primaryGender: "male",
@@ -2091,14 +2102,14 @@ export function VideoWorkspaceModal({
       if (!alive()) return;
       updateProgress();
       maybeActivate();
-      if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage());
+      if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage(lang));
       if (!activated) {
         // Jamais de retour silencieux au bouton Doubler (retest 28/12 :
         // préparation à 90 %, tranches avancées, puis rien, aucun
         // message). Sans activation, on remonte la raison honnête
         // (quota/réseau/générique) avec Réessayer ; le cache segments
         // et audio est conservé pour une relance économe en quota.
-        throw new Error(dubFailureMessage());
+        throw new Error(dubFailureMessage(lang));
       }
       setDubPreparingMore(!scriptDone);
       switchFallbackRef.current = null;
@@ -2111,7 +2122,7 @@ export function VideoWorkspaceModal({
         // la relance manuelle puisse régénérer ce qui manquait.
         clearInterval(progressTimer);
         failedAudioRef.current.clear();
-        setDubError(dubFailureMessage());
+        showDubError(dubFailureMessage(lang), lang);
         setDubLoading(false);
         setDubPreparingMore(false);
         setDubProgress(0);
@@ -2148,7 +2159,7 @@ export function VideoWorkspaceModal({
             // Clore ce run : les workers d'arrière-plan ne doivent pas
             // réactiver le doublage après l'erreur affichée.
             dubRunRef.current += 1;
-            setDubError(dubFailureMessage());
+            showDubError(dubFailureMessage(lang), lang);
             dubModeRef.current = false;
             keepUserVolumeLevel();
             if (!closedRef.current) {
@@ -2181,10 +2192,11 @@ export function VideoWorkspaceModal({
           dubActiveRef.current = true;
           setDubLoading(false);
           setDubActive(true);
-          setDubError(
-            t.dubSwitchKeptMsg
+          showDubError(
+            getDict(lang).dubSwitchKeptMsg
               .replace("{to}", lang.toUpperCase())
-              .replace("{from}", fb.lang.toUpperCase())
+              .replace("{from}", fb.lang.toUpperCase()),
+            lang
           );
           try {
             ytPlayerRef.current?.seekTo(fb.position, true);
@@ -2194,12 +2206,13 @@ export function VideoWorkspaceModal({
           } catch { /* ignore */ }
         } else {
           dubRunRef.current += 1;
-          setDubError(
+          showDubError(
             lastDubFailureRef.current
-              ? dubFailureMessage()
+              ? dubFailureMessage(lang)
               : e instanceof Error
                 ? e.message
-                : t.dubErrorMsg
+                : getDict(lang).dubErrorMsg,
+            lang
           );
           dubModeRef.current = false;
           keepUserVolumeLevel();
@@ -2403,7 +2416,7 @@ export function VideoWorkspaceModal({
         totalSec = parseTimestampToSeconds(video.durationLabel || "");
       }
       const plan = planDubExport(segments, new Set(urls.keys()), totalSec);
-      if (plan.readyIndexes.length === 0) throw new Error(t.dubErrorMsg);
+      if (plan.readyIndexes.length === 0) throw new Error(getDict(lang).dubErrorMsg);
 
       const sampleRate = 24000;
       const offline = new OfflineAudioContext(
@@ -3071,7 +3084,7 @@ export function VideoWorkspaceModal({
                           onClick={() => void startDubbing(dubLang, 0)}
                           className="shrink-0 rounded-lg border border-red-300 px-2 py-1 text-[11px] font-bold text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950"
                         >
-                          {t.dubRetryBtn}
+                          {getDict(dubErrorLang ?? dubLang).dubRetryBtn}
                         </button>
                       )}
                     </div>
