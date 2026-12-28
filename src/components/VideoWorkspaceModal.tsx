@@ -774,7 +774,7 @@ export function VideoWorkspaceModal({
       if (
         !dubScriptDoneRef.current &&
         !coveringSeg &&
-        coveredUntil > 0 &&
+        (coveredUntil > 0 || curTime > 2) &&
         curTime >= coveredUntil - 1
       ) {
         bufferingRef.current = true;
@@ -977,7 +977,19 @@ export function VideoWorkspaceModal({
       // ignore
     }
 
-    const totalSec = Math.max(60, parseTimestampToSeconds(video.durationLabel || "4:00"));
+    // Durée RÉELLE du lecteur d'abord : l'étiquette de recherche peut être
+    // absente/fausse (repli 4 min) et tronquait le script d'une vidéo de
+    // 9 min — doublage « 100 % » puis vide avant la fin (retour Olivier).
+    const labelSec = parseTimestampToSeconds(video.durationLabel || "");
+    let playerSec = 0;
+    try {
+      playerSec = ytPlayerRef.current?.getDuration?.() ?? 0;
+    } catch { /* ignore */ }
+    const totalSec = Math.max(
+      30,
+      playerSec > 0 ? Math.ceil(playerSec) : labelSec > 0 ? labelSec : 240
+    );
+    const totalLabel = `${Math.floor(totalSec / 3600) > 0 ? `${Math.floor(totalSec / 3600)}:` : ""}${String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0")}:${String(Math.floor(totalSec % 60)).padStart(2, "0")}`;
     const chunkLen = 120;
     const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
     const startedAt = Date.now();
@@ -1063,15 +1075,30 @@ export function VideoWorkspaceModal({
         );
         return;
       }
-      const pct =
-        scriptDone && readyCount >= allSegments.length
-          ? 100
-          : Math.min(99, Math.round((readyCount / knownTotal) * 100));
+      // Pourcentage honnête rapporté à la durée TOTALE de la vidéo :
+      // tant que le script ne couvre pas jusqu'à la fin, le total estimé
+      // est extrapolé depuis la couverture réelle — jamais 100 % avant
+      // que tout soit prêt jusqu'à la fin du timing vidéo.
+      const coveredSec = coveredRangesRef.current.reduce(
+        (acc, r) => acc + Math.max(0, Math.min(r.end, totalSec) - r.start),
+        0
+      );
+      const estimatedTotal =
+        scriptDone || coveredSec >= totalSec - 1
+          ? knownTotal
+          : Math.max(
+              knownTotal + 1,
+              Math.round((knownTotal * totalSec) / Math.max(30, coveredSec))
+            );
+      const fullyReady = scriptDone && readyCount >= allSegments.length;
+      const pct = fullyReady
+        ? 100
+        : Math.min(99, Math.round((readyCount / estimatedTotal) * 100));
       setDubProgress(pct);
       setDubStatusText(
-        scriptDone && readyCount >= allSegments.length
+        fullyReady
           ? `${t.dubActiveBanner} (${lang.toUpperCase()})`
-          : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount}/${knownTotal} · arrière-plan`
+          : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount}/${estimatedTotal} · arrière-plan`
       );
     };
 
@@ -1418,16 +1445,36 @@ export function VideoWorkspaceModal({
         ...Array.from({ length: totalChunks - firstChunk }, (_, i) => firstChunk + i),
         ...Array.from({ length: firstChunk }, (_, i) => i),
       ];
-      let failedChunks = 0;
-      const chunksToGenerate =
-        failedTranslateRanges.length > 0 && allSegments.length > 0
-          ? chunkOrder.filter((c) =>
-              failedTranslateRanges.some(
-                (r) => r.start < (c + 1) * chunkLen && r.end > c * chunkLen
-              )
+      const subsetMode =
+        failedTranslateRanges.length > 0 && allSegments.length > 0;
+      const chunksToGenerate = subsetMode
+        ? chunkOrder.filter((c) =>
+            failedTranslateRanges.some(
+              (r) => r.start < (c + 1) * chunkLen && r.end > c * chunkLen
             )
-          : chunkOrder;
-      for (const c of chunksToGenerate) {
+          )
+        : chunkOrder;
+      // Génération continue jusqu'à la fin RÉELLE de la vidéo : les
+      // tranches en échec (quota transitoire…) sont retentées en
+      // arrière-plan pendant la lecture, jamais abandonnées en silence
+      // avec un script faussement « complet » (retour Olivier 28/12 :
+      // 100 % avant la fin, puis vide doublé).
+      let pendingChunks = chunksToGenerate;
+      for (
+        let round = 0;
+        round < 4 && pendingChunks.length > 0 && !scriptDone;
+        round++
+      ) {
+        if (round > 0) {
+          setDubPreparingMore(true);
+          setDubStatusText(
+            `${t.dubPreparingTitle} (${lang.toUpperCase()}) · arrière-plan`
+          );
+          await new Promise((r) => setTimeout(r, 4000 * round));
+          if (!alive()) return;
+        }
+        const stillFailed: number[] = [];
+        for (const c of pendingChunks) {
         if (scriptDone) break;
         if (!alive()) return;
         const start = c * chunkLen;
@@ -1442,7 +1489,7 @@ export function VideoWorkspaceModal({
               body: JSON.stringify({
                 videoId: video.videoId,
                 title: video.originalTitle,
-                durationLabel: video.durationLabel,
+                durationLabel: totalLabel,
                 targetLang: lang,
                 chunkStartSec: start,
                 chunkEndSec: end,
@@ -1460,7 +1507,7 @@ export function VideoWorkspaceModal({
         if (!res) {
           // Une tranche en échec ne tue plus tout le doublage : on essaie
           // les suivantes, l'erreur ne vient que si rien n'aboutit.
-          failedChunks += 1;
+          stillFailed.push(c);
           continue;
         }
         if (!alive()) return;
@@ -1532,14 +1579,30 @@ export function VideoWorkspaceModal({
             maybeActivate();
           }
         } else {
-          failedChunks += 1;
+          stillFailed.push(c);
           // Échecs répétés sans aucun segment : inutile d'épuiser le quota
           // sur toutes les tranches d'une vidéo longue.
-          if (allSegments.length === 0 && failedChunks >= 3) break;
+          if (allSegments.length === 0 && stillFailed.length >= 3) break;
         }
+        }
+        pendingChunks = stillFailed;
+        if (allSegments.length === 0 && pendingChunks.length >= 3) break;
       }
-      scriptDone = true;
-      dubScriptDoneRef.current = true;
+      const failedChunks = scriptDone ? 0 : pendingChunks.length;
+      // Script « terminé » UNIQUEMENT si toutes les tranches jusqu'à la
+      // fin de la vidéo sont couvertes. Sinon : statut honnête, cache
+      // non marqué complet, pause de recalage annoncée à l'approche du
+      // trou plutôt qu'un vide silencieux définitif.
+      if (!scriptDone) {
+        const coveredSec = coveredRangesRef.current.reduce(
+          (acc, r) => acc + Math.max(0, Math.min(r.end, totalSec) - r.start),
+          0
+        );
+        scriptDone =
+          failedChunks === 0 &&
+          (subsetMode || coveredSec >= totalSec - 1 || allSegments.length === 0);
+      }
+      dubScriptDoneRef.current = scriptDone;
       if (!alive()) return;
       if (allSegments.length === 0 && noSpeechChunks > 0 && failedChunks === 0) {
         // Aucune parole dans toute la vidéo : message honnête, pas de
@@ -1573,16 +1636,30 @@ export function VideoWorkspaceModal({
       segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
         segments: allSegments,
         profile: finalProfile,
-        complete: true,
+        // Jamais « complet » si des tranches manquent : une relance
+        // régénérera les trous au lieu de servir un script tronqué.
+        complete: scriptDone,
       });
+      if (!scriptDone) {
+        setDubPreparingMore(true);
+        setDubStatusText(
+          `${t.dubPreparingTitle} (${lang.toUpperCase()}) · arrière-plan`
+        );
+      }
       updateProgress();
       maybeActivate();
 
-      await Promise.all(workers);
+      if (scriptDone) {
+        await Promise.all(workers);
+      } else {
+        // Les voix continuent en arrière-plan pendant la lecture ;
+        // ne pas bloquer ici, la progression reste honnête (< 100 %).
+        void Promise.all(workers).catch(() => {});
+      }
       if (!alive()) return;
-      if (okAudioCount === 0) throw new Error(t.dubErrorMsg);
-      setDubProgress(100);
-      setDubPreparingMore(false);
+      if (okAudioCount === 0 && scriptDone) throw new Error(t.dubErrorMsg);
+      updateProgress();
+      setDubPreparingMore(!scriptDone);
       switchFallbackRef.current = null;
       maybeActivate();
     } catch (e) {
