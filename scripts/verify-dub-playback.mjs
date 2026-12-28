@@ -20,7 +20,7 @@ for (const name of ["voice-text", "dub-playback"]) {
   });
   writeFileSync(join(dir, `${name}.mjs`), outputText.replace("./voice-text", "./voice-text.mjs"));
 }
-const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes } =
+const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey } =
   await import(join(dir, "dub-playback.mjs"));
 
 const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, text, speakerId });
@@ -88,4 +88,25 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
   assert.deepEqual(prioritizeSegmentIndexes(segments, 0), [0, 1, 2, 3]);
 }
 
-console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité)");
+// 7) Cache ancien dupliqué : phrase répétée noyée dans des segments longs
+{
+  const out = cleanCachedDubSegments([
+    seg(0, 6, "Chuck Norris est un combattant. Il a gagné six titres mondiaux."),
+    seg(6, 12, "Chuck Norris est un combattant. Bruce Lee est mort à trente-deux ans."),
+    seg(12, 18, "Chuck Norris est un combattant."),
+    seg(60, 66, "Chuck Norris est un combattant."),
+  ]);
+  // Le 2e segment apporte une phrase neuve majoritaire : conservé.
+  // Le 3e répète à 100 % dans les 30 s : supprimé. À 60 s : refrain conservé.
+  assert.deepEqual(out.map((x) => x.startSec), [0, 6, 60]);
+}
+
+// 8) Clés de cache versionnées v2
+{
+  assert.equal(dubSegmentsCacheKey("fr"), "v2:fr");
+  assert.equal(dubLangFromCacheKey("v2:es"), "es");
+  assert.equal(dubLangFromCacheKey("fr"), null);
+  assert.ok(dubAudioCacheKey("vid", "fr", "k", "v").startsWith("v2:vid:fr:"));
+}
+
+console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");

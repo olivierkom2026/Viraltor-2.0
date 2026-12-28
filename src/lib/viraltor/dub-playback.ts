@@ -25,7 +25,46 @@
  *   dernier segment joué, sauf recul manuel explicite (seek).
  * Logique pure, vérifiée par scripts/verify-dub-playback.mjs.
  */
-import { isNearDuplicateText } from "./voice-text";
+import {
+  dedupeRepeatedPhrases,
+  filterGenericSegments,
+  isNearDuplicateText,
+  isRepeatedSpokenText,
+  sentenceFingerprints,
+  textFingerprint,
+  type SpokenEntry,
+} from "./voice-text";
+
+/**
+ * Version du cache de doublage (segments + audio, en mémoire dans la
+ * modale). v2 (28/12/2026) : invalide proprement les entrées générées
+ * avant la déduplication phrase par phrase — un cache ancien contenant
+ * des segments dupliqués ne doit plus jamais être relu tel quel.
+ * L'historique et la bibliothèque (localStorage, autres clés) ne sont
+ * pas touchés.
+ */
+export const DUB_CACHE_VERSION = 2;
+
+/** Clé du cache de segments d'une langue (versionnée). */
+export function dubSegmentsCacheKey(lang: string): string {
+  return `v${DUB_CACHE_VERSION}:${lang}`;
+}
+
+/** Langue portée par une clé de cache de segments, ou null si ancienne version. */
+export function dubLangFromCacheKey(key: string): string | null {
+  const prefix = `v${DUB_CACHE_VERSION}:`;
+  return key.startsWith(prefix) ? key.slice(prefix.length) : null;
+}
+
+/** Clé du cache audio d'un segment (versionnée). */
+export function dubAudioCacheKey(
+  videoId: string,
+  lang: string,
+  segKey: string,
+  voiceVariant: string
+): string {
+  return `v${DUB_CACHE_VERSION}:${videoId}:${lang}:${segKey}:${voiceVariant}`;
+}
 
 export type PlaybackSegment = {
   startSec: number;
@@ -127,6 +166,37 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
     out.push({ ...seg });
   }
   return out;
+}
+
+/**
+ * Nettoyage d'un script relu depuis le cache (ou fusionné) avant lecture :
+ * phrases répétées dans la réplique retirées, segments génériques écartés,
+ * normalisation anti-chevauchement, puis déduplication phrase par phrase
+ * sur une fenêtre de 30 s — un segment dont au moins la moitié des mots
+ * répète une phrase déjà gardée peu avant est supprimé. L'appelant
+ * réécrit le cache avec le résultat : le nettoyage est définitif, pas
+ * refait à chaque lecture. Aucun appel API.
+ */
+export function cleanCachedDubSegments<T extends PlaybackSegment>(
+  segments: T[]
+): T[] {
+  const cleaned = normalizeSegmentsForPlayback(
+    filterGenericSegments(
+      segments.map((seg) => ({ ...seg, text: dedupeRepeatedPhrases(seg.text) }))
+    )
+  );
+  const kept: T[] = [];
+  const spoken: SpokenEntry[] = [];
+  for (const seg of cleaned) {
+    if (isRepeatedSpokenText(seg.text, spoken, seg.startSec)) continue;
+    kept.push(seg);
+    spoken.push({
+      fp: textFingerprint(seg.text),
+      sentences: sentenceFingerprints(seg.text),
+      startSec: seg.startSec,
+    });
+  }
+  return kept;
 }
 
 /**

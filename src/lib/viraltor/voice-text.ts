@@ -88,6 +88,62 @@ export function textFingerprint(text: string): string {
   return normalizeWords(text).join(" ");
 }
 
+/**
+ * Empreintes des phrases d'une réplique (>= 4 mots, uniques).
+ * Retest 28/12 : « Chuck Norris est un combattant » entendu ×3 alors que
+ * la garde comparait les répliques entières — la phrase répétée était
+ * noyée dans des segments plus longs, jamais quasi identiques entre eux.
+ * La déduplication à la lecture doit donc travailler phrase par phrase.
+ * Les réponses courtes expressives (« Oui. », « Six ans ? ») sont exclues.
+ */
+export function sentenceFingerprints(text: string): string[] {
+  const parts = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?…])\s+|(?<=[;:])\s+/)
+    .map((p) => normalizeWords(p).join(" "))
+    .filter((p) => p.split(" ").filter(Boolean).length >= 4);
+  return [...new Set(parts)];
+}
+
+export type SpokenEntry = {
+  fp: string;
+  sentences: string[];
+  startSec: number;
+};
+
+/**
+ * Une réplique répète-t-elle ce qui a déjà été prononcé dans la fenêtre
+ * (30 s de vidéo par défaut), quelle que soit son origine (cache ancien
+ * généré avant les correctifs, génération fraîche, traduction) ?
+ * Vrai si : réplique quasi identique, OU au moins la moitié de ses mots
+ * appartiennent à des phrases déjà prononcées dans la fenêtre.
+ */
+export function isRepeatedSpokenText(
+  text: string,
+  spoken: SpokenEntry[],
+  startSec: number,
+  windowSec = 30
+): boolean {
+  const fp = textFingerprint(text);
+  if (!fp) return false;
+  const recent = spoken.filter(
+    (x) => startSec - x.startSec < windowSec && startSec >= x.startSec
+  );
+  if (recent.length === 0) return false;
+  if (recent.some((x) => x.fp === fp || isNearDuplicateText(x.fp, fp))) {
+    return true;
+  }
+  const sentences = sentenceFingerprints(text);
+  if (sentences.length === 0) return false;
+  const spokenSentences = new Set(recent.flatMap((x) => x.sentences));
+  const totalWords = fp.split(" ").filter(Boolean).length;
+  let repeatedWords = 0;
+  for (const s of sentences) {
+    if (spokenSentences.has(s)) repeatedWords += s.split(" ").length;
+  }
+  return totalWords > 0 && repeatedWords / totalWords >= 0.5;
+}
+
 export type TimedTextSegment = {
   startSec: number;
   endSec: number;
