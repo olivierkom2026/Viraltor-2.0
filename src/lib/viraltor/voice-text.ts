@@ -178,6 +178,18 @@ export function isRepeatedSpokenText(
   if (recent.some((x) => sameSpeaker(x) && (x.fp === fp || isNearDuplicateText(x.fp, fp)))) {
     return true;
   }
+  // Quasi-doublon dans une fenêtre courte, INDÉPENDAMMENT de
+  // l'intervenant (audit 28/12 : un doublon reformulé dont le
+  // speakerId change après extension du registre passait toutes les
+  // gardes sameSpeaker). Fenêtre courte (20 s) et quasi-identité
+  // exigée : une vraie réponse d'un autre intervenant, différente,
+  // passe ; un refrain repris plus tard aussi.
+  const shortRecent = spoken.filter(
+    (x) => startSec - x.startSec < 20 && startSec >= x.startSec
+  );
+  if (shortRecent.some((x) => x.fp === fp || isNearDuplicateText(x.fp, fp))) {
+    return true;
+  }
   // Phrase courte noyée dans une réplique récente (ou inverse), même
   // intervenant, fenêtre courte : les seuils phrase/semantique la
   // laissaient passer (retest Kevin Trudeau, phrases courtes x3-5).
@@ -201,11 +213,13 @@ export function isRepeatedSpokenText(
       return true;
     }
   }
-  // Même passage reformulé réinjecté par une tranche voisine : fenêtre
-  // élargie (90 s) car le doublon est horodaté plus tard que l'original
-  // déjà prononcé (retest Kevin Trudeau : relecture en minute 3).
+  // Même passage reformulé réinjecté par une tranche voisine : le
+  // doublon est horodaté plus tard que l'original déjà prononcé
+  // (retest Kevin Trudeau : relecture en minute 3). Fenêtre 45 s :
+  // à 90 s, un vrai refrain repris à la minute suivante était effacé
+  // (verify-dub-playback en échec à HEAD, constaté le 28/12).
   const semanticWindow = spoken.filter(
-    (x) => startSec - x.startSec < 90 && startSec >= x.startSec
+    (x) => startSec - x.startSec < 45 && startSec >= x.startSec
   );
   if (semanticWindow.some((x) => sameSpeaker(x) && isSemanticDuplicateText(x.fp, fp))) {
     return true;
@@ -243,11 +257,13 @@ export function filterAdjacentDuplicates<T extends TimedTextSegment>(
   for (const seg of incoming) {
     // Frontière de tranche : la tranche suivante peut redire, reformulés,
     // plusieurs segments de la fin de la précédente (pas seulement le
-    // dernier). On compare aux segments connus des 90 dernières secondes
-    // avant ce segment, même intervenant, similarité sémantique.
+    // dernier). On compare aux segments connus se terminant moins de
+    // 30 s avant ce segment (fenêtre resserrée le 28/12 : à 90 s, un
+    // vrai refrain repris plus tard était effacé), même intervenant,
+    // similarité sémantique.
     const boundaryDup = [...existing, ...out].some(
       (r) =>
-        seg.startSec - r.startSec < 90 &&
+        seg.startSec - r.endSec < 30 &&
         seg.startSec >= r.startSec - 5 &&
         (seg.speakerId ?? "") === (r.speakerId ?? "") &&
         isSemanticDuplicateText(r.text, seg.text)
