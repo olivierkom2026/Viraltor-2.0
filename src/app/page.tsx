@@ -710,7 +710,7 @@ export default function ViraltorWorkspacePage() {
               type="button"
               onClick={() => setSidebarOpen(false)}
               className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
-              aria-label="Fermer le menu"
+              aria-label={t.closeMenuLabel}
             >
               <X className="h-4 w-4" />
             </button>
@@ -851,7 +851,7 @@ export default function ViraltorWorkspacePage() {
               href={olikartorUrl}
               target="_blank"
               rel="noreferrer"
-              title="Écosystème Olikartor"
+              title={t.olikartorPromoTitle}
               className="flex h-10 w-full items-center justify-center rounded-xl border border-[#2563EB]/25 bg-[#2563EB]/10 text-[#2563EB] transition-colors hover:border-[#2563EB]/60 dark:text-[#38BDF8]"
             >
               <ArrowUpRight className="h-4 w-4" />
@@ -864,11 +864,11 @@ export default function ViraltorWorkspacePage() {
               className="block rounded-2xl border border-[#2563EB]/20 bg-gradient-to-br from-[#2563EB]/10 via-[#0EA5E9]/5 to-transparent p-3 transition-all hover:border-[#2563EB]/50"
             >
               <p className="flex items-center justify-between font-display text-xs font-extrabold text-slate-900 dark:text-white">
-                Écosystème Olikartor
+                {t.olikartorPromoTitle}
                 <ArrowUpRight className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#38BDF8]" />
               </p>
               <p className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-400">
-                Tu crées sur YouTube ? Monétise ta chaîne avec Olikartor.
+                {t.olikartorPromoText}
               </p>
             </a>
           )}
@@ -964,7 +964,7 @@ export default function ViraltorWorkspacePage() {
             type="button"
             onClick={() => setSidebarOpen(true)}
             className="rounded-xl border border-slate-200 p-2 text-slate-700 dark:border-slate-800 dark:text-slate-200"
-            aria-label="Ouvrir le menu"
+            aria-label={t.openMenuLabel}
           >
             <Menu className="h-4 w-4" />
           </button>
@@ -974,7 +974,7 @@ export default function ViraltorWorkspacePage() {
               type="button"
               onClick={toggleTheme}
               className="rounded-xl border border-slate-200 p-2 text-slate-700 dark:border-slate-800 dark:text-slate-200"
-              aria-label="Thème"
+              aria-label={t.themeLabel}
             >
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>

@@ -1810,11 +1810,11 @@ export function VideoWorkspaceModal({
               </span>
               {(dubActive || dubLoading) && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                  <VolumeX className="h-3 w-3" /> Doublage {dubLang.toUpperCase()}
+                  <VolumeX className="h-3 w-3" /> {t.dubBadgeLabel} {dubLang.toUpperCase()}
                   {speakerProfile
                     ? speakerProfile.speakers && speakerProfile.speakers.length > 1
-                      ? ` · ${speakerProfile.speakers.length} voix`
-                      : ` · ${speakerProfile.primaryGender === "female" ? "Voix Femme" : "Voix Homme"}`
+                      ? ` · ${speakerProfile.speakers.length} ${t.voicesUnit}`
+                      : ` · ${speakerProfile.primaryGender === "female" ? t.voiceFemaleLabel : t.voiceMaleLabel}`
                     : ""}
                 </span>
               )}
@@ -1838,7 +1838,7 @@ export function VideoWorkspaceModal({
               <select
                 value={dubLang}
                 onChange={(e) => handleSwitchDubLang(e.target.value)}
-                aria-label="Langue de doublage"
+                aria-label={t.dubLangLabel}
                 className="cursor-pointer bg-transparent font-bold text-slate-900 focus:outline-none dark:text-white"
               >
                 {PLAYER_LANGS.map((l) => (
@@ -1873,7 +1873,7 @@ export function VideoWorkspaceModal({
             <button
               type="button"
               onClick={handleClose}
-              aria-label="Fermer le lecteur"
+              aria-label={t.closePlayerLabel}
               className="rounded-xl border border-slate-200 p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -1925,7 +1925,7 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · Original {origVolume} %
+                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · {t.originalVolumeLabel} {origVolume} %
                   {dubPreparingMore && (
                     <span className="ml-2 normal-case tracking-normal text-slate-500 dark:text-slate-400">
                       · {dubStatusText} ({dubProgress} %)
@@ -2013,7 +2013,7 @@ export function VideoWorkspaceModal({
                         {t.geminiTitle}
                       </p>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {t.geminiSub} ({activeLang.toUpperCase()}) · Horodatages cliquables
+                        {t.geminiSub} ({activeLang.toUpperCase()}) · {t.clickableTimestamps}
                       </p>
                     </div>
                   </div>
@@ -2061,7 +2061,7 @@ export function VideoWorkspaceModal({
                             {item.provider === "gemini" && (
                               <p className="mt-1.5 flex items-center gap-1 font-mono text-[9px] font-semibold text-[#0EA5E9]">
                                 <Sparkles className="h-2.5 w-2.5" />
-                                Gemini {item.watchedVideo ? "· Horodatages synchronisés" : "· IA"}
+                                Gemini {item.watchedVideo ? `· ${t.syncedTimestamps}` : "· IA"}
                               </p>
                             )}
                           </div>
@@ -2128,7 +2128,7 @@ export function VideoWorkspaceModal({
                     type="submit"
                     disabled={asking || !question.trim()}
                     className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r sm:h-9 sm:w-9 from-[#2563EB] to-[#0EA5E9] text-white shadow-sm transition-opacity hover:opacity-95 disabled:opacity-40"
-                    aria-label="Envoyer à Gemini"
+                    aria-label={t.sendQuestionLabel}
                   >
                     {asking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                   </button>
@@ -2182,7 +2182,7 @@ export function VideoWorkspaceModal({
                   {(dubActive || dubLoading) && (
                     <div className="mt-3 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        🔊 Original · {origVolume} %
+                        🔊 {t.originalVolumeLabel} · {origVolume} %
                         <input
                           type="range"
                           min={0}
@@ -2190,19 +2190,19 @@ export function VideoWorkspaceModal({
                           step={1}
                           value={origVolume}
                           onChange={(e) => setOrigVolume(Number(e.target.value))}
-                          aria-label="Volume de l'audio original sous le doublage"
+                          aria-label={t.originalVolumeLabel}
                           className="mt-1 w-full accent-[#2563EB]"
                         />
                       </label>
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        🎧 Doublage · {dubVolume} %
+                        🎧 {t.dubVolumeLabel} · {dubVolume} %
                         <input
                           type="range"
                           min={0}
                           max={100}
                           value={dubVolume}
                           onChange={(e) => setDubVolume(Number(e.target.value))}
-                          aria-label="Volume de la voix doublée"
+                          aria-label={t.dubVolumeLabel}
                           className="mt-1 w-full accent-emerald-500"
                         />
                       </label>
@@ -2279,7 +2279,7 @@ export function VideoWorkspaceModal({
                           </h3>
                           {study.watchedVideo && (
                             <span className="font-mono text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
-                              ✓ Analyse vidéo live
+                              ✓ {t.liveAnalysisBadge}
                             </span>
                           )}
                         </div>

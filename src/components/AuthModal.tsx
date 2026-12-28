@@ -7,6 +7,7 @@ import {
   isSupabaseConfigured,
 } from "@/lib/supabase/browser";
 import { getAuthDict } from "@/lib/viraltor/auth-i18n";
+import { getDict } from "@/lib/viraltor/i18n";
 import { ViraltorLogo } from "./ViraltorLogo";
 
 type AuthMode = "signin" | "signup" | "reset";
@@ -131,7 +132,7 @@ export function AuthModal({
           type="button"
           onClick={onClose}
           className="absolute right-4 top-4 rounded-xl p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          aria-label="Close"
+          aria-label={getDict(uiLang).closeLabel}
         >
           <X className="h-4 w-4" />
         </button>
