@@ -363,7 +363,9 @@ export function VideoWorkspaceModal({
     const player = ytPlayerRef.current;
     if (!player) return;
     try {
-      const v = origVolumeRef.current;
+      // Niveau STRICTEMENT celui du curseur utilisateur : jamais
+      // augmenté ni réduit automatiquement par l'outil (règle Olivier).
+      const v = Math.min(100, Math.max(0, origVolumeRef.current));
       if (v <= 0) {
         player.mute();
       } else {
@@ -388,6 +390,26 @@ export function VideoWorkspaceModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dubLoading, dubActive]);
 
+  // Fin interne (erreur, aucune parole) : l'original reste EXACTEMENT au
+  // niveau du curseur choisi par l'utilisateur. Aucune restauration
+  // autonome vers 100 % — l'outil ne touche jamais au volume tout seul.
+  function keepUserVolumeLevel() {
+    dubModeRef.current = false;
+    prevVolumeRef.current = null;
+    const player = ytPlayerRef.current;
+    if (!player) return;
+    try {
+      const v = Math.min(100, Math.max(0, origVolumeRef.current));
+      if (v <= 0) player.mute();
+      else {
+        player.unMute();
+        player.setVolume?.(v);
+      }
+    } catch { /* ignore */ }
+  }
+
+  // Restauration uniquement sur arrêt EXPLICITE du doublage par
+  // l'utilisateur (bouton Désactiver) : retour à son volume d'avant.
   function restoreOriginalVolume() {
     const player = ytPlayerRef.current;
     if (!player) return;
@@ -681,7 +703,7 @@ export function VideoWorkspaceModal({
 
       // Ducking maintenu : original baissé sous la voix, jamais coupé sauf curseur à 0
       try {
-        const v = origVolumeRef.current;
+        const v = Math.min(100, Math.max(0, origVolumeRef.current));
         if (v <= 0) {
           if (typeof player.isMuted === "function" && !player.isMuted()) player.mute();
         } else {
@@ -1612,7 +1634,7 @@ export function VideoWorkspaceModal({
         setDubError(t.dubNoSpeechMsg);
         setDubLoading(false);
         setDubPreparingMore(false);
-        restoreOriginalVolume();
+        keepUserVolumeLevel();
         await Promise.all(workers);
         return;
       }
@@ -1717,7 +1739,7 @@ export function VideoWorkspaceModal({
         } else {
           setDubError(e instanceof Error ? e.message : t.dubErrorMsg);
           dubModeRef.current = false;
-          restoreOriginalVolume();
+          keepUserVolumeLevel();
         }
       }
     } finally {
