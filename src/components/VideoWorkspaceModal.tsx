@@ -269,7 +269,7 @@ export function VideoWorkspaceModal({
   const dubLoadingRef = useRef(false);
   const [dubPreparingMore, setDubPreparingMore] = useState(false);
   // Ducking : volume de l'original sous la voix doublée (0-100) + volume de la voix
-  const [origVolume, setOrigVolume] = useState(12);
+  const [origVolume] = useState(12);
   const [dubVolume, setDubVolume] = useState(100);
   const origVolumeRef = useRef(12);
   const dubVolumeRef = useRef(100);
