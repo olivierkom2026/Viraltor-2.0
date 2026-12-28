@@ -83,6 +83,41 @@ export function isNearDuplicateText(a: string, b: string): boolean {
   return union > 0 && intersection / union >= 0.8;
 }
 
+const STOPWORDS = new Set([
+  "les", "des", "une", "est", "dans", "que", "qui", "pour", "pas", "sur",
+  "avec", "vous", "nous", "ils", "elle", "être", "avoir", "faire", "mais",
+  "alors", "donc", "parce", "quand", "comme", "plus", "très", "aussi",
+  "the", "and", "that", "with", "have", "this", "will", "your", "from",
+  "los", "las", "una", "para", "con", "por", "que", "como", "más",
+]);
+
+function contentWords(text: string): Set<string> {
+  return new Set(normalizeWords(text).filter((w) => w.length > 2 && !STOPWORDS.has(w)));
+}
+
+/**
+ * Même passage reformulé (frontière de tranche de script, retest Kevin
+ * Trudeau 28/12 : un segment déjà entendu revient en entier au début de
+ * la minute 3, texte reformulé par la tranche suivante). Le Jaccard
+ * strict (>= 0,8) et les phrases exactes le laissaient passer. Ici :
+ * coefficient de recouvrement des mots de contenu >= 0,6 (part du plus
+ * petit ensemble retrouvée dans l'autre), au moins 5 mots communs.
+ * À n'utiliser que dans une fenêtre temporelle proche (chevauchement ou
+ * adjacence), jamais pour effacer un refrain repris plus tard.
+ */
+export function isSemanticDuplicateText(a: string, b: string): boolean {
+  if (isNearDuplicateText(a, b)) return true;
+  const setA = contentWords(a);
+  const setB = contentWords(b);
+  if (setA.size < 5 || setB.size < 5) return false;
+  let intersection = 0;
+  setA.forEach((w) => {
+    if (setB.has(w)) intersection++;
+  });
+  const smaller = Math.min(setA.size, setB.size);
+  return intersection >= 5 && intersection / smaller >= 0.6;
+}
+
 /** Empreinte normalisée d'une réplique, pour la garde anti-rejeu à la lecture. */
 export function textFingerprint(text: string): string {
   return normalizeWords(text).join(" ");
@@ -133,6 +168,15 @@ export function isRepeatedSpokenText(
   if (recent.some((x) => x.fp === fp || isNearDuplicateText(x.fp, fp))) {
     return true;
   }
+  // Même passage reformulé réinjecté par une tranche voisine : fenêtre
+  // élargie (90 s) car le doublon est horodaté plus tard que l'original
+  // déjà prononcé (retest Kevin Trudeau : relecture en minute 3).
+  const semanticWindow = spoken.filter(
+    (x) => startSec - x.startSec < 90 && startSec >= x.startSec
+  );
+  if (semanticWindow.some((x) => isSemanticDuplicateText(x.fp, fp))) {
+    return true;
+  }
   const sentences = sentenceFingerprints(text);
   if (sentences.length === 0) return false;
   const spokenSentences = new Set(recent.flatMap((x) => x.sentences));
@@ -164,6 +208,18 @@ export function filterAdjacentDuplicates<T extends TimedTextSegment>(
   const out: T[] = [];
   let prev: T | undefined = existing[existing.length - 1];
   for (const seg of incoming) {
+    // Frontière de tranche : la tranche suivante peut redire, reformulés,
+    // plusieurs segments de la fin de la précédente (pas seulement le
+    // dernier). On compare aux segments connus des 90 dernières secondes
+    // avant ce segment, même intervenant, similarité sémantique.
+    const boundaryDup = [...existing, ...out].some(
+      (r) =>
+        seg.startSec - r.startSec < 90 &&
+        seg.startSec >= r.startSec - 5 &&
+        (seg.speakerId ?? "") === (r.speakerId ?? "") &&
+        isSemanticDuplicateText(r.text, seg.text)
+    );
+    if (boundaryDup) continue;
     if (
       prev &&
       seg.startSec - prev.endSec < 3 &&
