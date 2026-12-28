@@ -544,7 +544,7 @@ export function VideoWorkspaceModal({
         spokenRef.current = spokenRef.current.filter((x) => x.startSec < sec);
         lastTimeRef.current = sec;
         if (audioElRef.current) {
-          audioElRef.current.pause();
+          killAudio(audioElRef.current);
           audioElRef.current = null;
         }
       }
@@ -604,7 +604,16 @@ export function VideoWorkspaceModal({
   function handleClose() {
     closedRef.current = true;
     stopDubbing(false);
-    try { ytPlayerRef.current?.pauseVideo(); } catch { /* ignore */ }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    // Fermeture = silence total : lecteur en pause ET muet, pour qu'aucun
+    // fragment (y compris une piste doublée servie par YouTube) ne soit
+    // réentendu après la fermeture (retest 28/12).
+    try {
+      ytPlayerRef.current?.pauseVideo();
+      ytPlayerRef.current?.mute();
+    } catch { /* ignore */ }
     onClose();
   }
 
@@ -727,7 +736,7 @@ export function VideoWorkspaceModal({
         currentSegIdxRef.current = -1;
         currentSegKeyRef.current = null;
         if (audioElRef.current) {
-          audioElRef.current.pause();
+          killAudio(audioElRef.current);
           audioElRef.current = null;
         }
       }
@@ -784,8 +793,8 @@ export function VideoWorkspaceModal({
           nextSeg ? nextSeg.startSec - 0.05 : Number.POSITIVE_INFINITY
         );
         if (activeSeg && curTime >= Math.max(activeSeg.endSec + 0.15, spillUntil)) {
-          if (audioElRef.current && !audioElRef.current.paused) {
-            audioElRef.current.pause();
+          if (audioElRef.current) {
+            killAudio(audioElRef.current);
             audioElRef.current = null;
           }
           currentSegIdxRef.current = -1;
@@ -887,7 +896,7 @@ export function VideoWorkspaceModal({
 
       try {
         if (audioElRef.current) {
-          audioElRef.current.pause();
+          killAudio(audioElRef.current);
           audioElRef.current = null;
         }
 
@@ -915,9 +924,7 @@ export function VideoWorkspaceModal({
 
         if (audioUrl) {
           // Une seule voix à la fois : couper toute voix précédente.
-          liveAudioRef.current.forEach((a) => {
-            try { a.pause(); } catch { /* ignore */ }
-          });
+          liveAudioRef.current.forEach(killAudio);
           liveAudioRef.current.clear();
           spokenRef.current.push({ fp, sentences: sentenceFingerprints(seg.text), startSec: seg.startSec, speakerId: seg.speakerId });
           const audio = new Audio(audioUrl);
