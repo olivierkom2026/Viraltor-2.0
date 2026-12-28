@@ -266,7 +266,6 @@ export function VideoWorkspaceModal({
   const ytDubModeRef = useRef(false);
   const forceViraltorRef = useRef(false);
   const [dubLoading, setDubLoading] = useState(false);
-  const dubLoadingRef = useRef(false);
   const [dubPreparingMore, setDubPreparingMore] = useState(false);
   // Ducking : volume de l'original sous la voix doublée (0-100) + volume de la voix
   const [origVolume, setOrigVolume] = useState(12);
@@ -356,10 +355,6 @@ export function VideoWorkspaceModal({
   useEffect(() => {
     dubActiveRef.current = dubActive;
   }, [dubActive]);
-
-  useEffect(() => {
-    dubLoadingRef.current = dubLoading;
-  }, [dubLoading]);
 
   useEffect(() => {
     dubLangRef.current = dubLang;
@@ -519,12 +514,7 @@ export function VideoWorkspaceModal({
             if (dubModeRef.current) applyDucking();
           },
           onStateChange: (e: { data: number }) => {
-            // Préparation du premier segment : vidéo en pause, on ne
-            // manque pas le début (test live : ~25 s d'original audible
-            // et vidéo qui avance pendant l'attente).
-            if (e.data === 1 && dubLoadingRef.current && !dubActiveRef.current) {
-              try { ytPlayerRef.current?.pauseVideo(); } catch { /* ignore */ }
-            }
+            // Play/pause/buffering : réappliquer le ducking immédiatement
             if (dubModeRef.current) {
               applyDucking();
               setTimeout(() => applyDucking(), 250);
@@ -1087,13 +1077,13 @@ export function VideoWorkspaceModal({
       const ytTrack = detectYouTubeDubTrack(dubLang);
       if (ytTrack && activateYouTubeDubMode(ytTrack)) return;
     }
-    await startDubbing(dubLang, 0, true);
+    await startDubbing(dubLang, 0);
   }
 
   function forceViraltorDubbing() {
     forceViraltorRef.current = true;
     stopYouTubeDubMode();
-    void startDubbing(dubLang, 0, true);
+    void startDubbing(dubLang, 0);
   }
 
   /**
@@ -1101,7 +1091,7 @@ export function VideoWorkspaceModal({
    * activation, un retry automatique silencieux est tenté une fois avant
    * d'afficher l'erreur (test live : 1er clic en échec, 2e réussi).
    */
-  async function startDubbing(lang: string, attempt: number, freshStart = false) {
+  async function startDubbing(lang: string, attempt: number) {
     const runId = ++dubRunRef.current;
     const alive = () => !dubAbortRef.current && dubRunRef.current === runId;
     dubAbortRef.current = false;
@@ -1121,13 +1111,6 @@ export function VideoWorkspaceModal({
       }
       startPos = ytPlayerRef.current?.getCurrentTime() ?? 0;
       ytPlayerRef.current?.pauseVideo();
-      // Démarrage frais peu après l'ouverture : retour au point de
-      // départ pendant la préparation, reprise synchronisée au début.
-      // Au-delà de 90 s, on respecte la position choisie par l'utilisateur.
-      if (freshStart && startPos > 0.5 && startPos <= 90) {
-        ytPlayerRef.current?.seekTo(0, true);
-        startPos = 0;
-      }
       // Ducking dès la préparation : si la lecture reprend, l'original
       // n'est jamais à pleine voix sous le doublage.
       applyDucking();
@@ -1312,7 +1295,7 @@ export function VideoWorkspaceModal({
       if (ytPlayerRef.current) disablePlayerCaptions(ytPlayerRef.current);
       applyDucking();
       try {
-        ytPlayerRef.current?.seekTo(startPos, true);
+        if (startPos > 1) ytPlayerRef.current?.seekTo(startPos, true);
         applyDucking();
         ytPlayerRef.current?.playVideo();
         setTimeout(() => applyDucking(), 300);
