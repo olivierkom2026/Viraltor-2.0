@@ -1315,6 +1315,16 @@ export function VideoWorkspaceModal({
         : [];
     let noSpeechChunks = 0;
     let activated = false;
+    // État quota TERMINAL (retest 28/12 : préparation figée à 0 %
+    // indéfiniment, aucun Réessayer) : dès qu'un quota est signalé,
+    // plus aucun appel, worker, battement ni retry automatique ;
+    // sortie de l'overlay avec message honnête + Réessayer, cache
+    // segments/audio conservé pour une relance économe.
+    let quotaTerminal = false;
+    const noteQuotaTerminal = () => {
+      if (lastDubFailureRef.current === "quota") quotaTerminal = true;
+      return quotaTerminal;
+    };
     // Compteur initialisé depuis le cache audio : une bascule de langue
     // ne repart jamais de zéro visiblement.
     let readyCount = allSegments.filter((seg) => {
@@ -1332,7 +1342,7 @@ export function VideoWorkspaceModal({
     let activityLabel = "";
 
     const updateProgress = () => {
-      if (!alive()) return;
+      if (!alive() || quotaTerminal) return;
       const knownTotal = Math.max(allSegments.length, 1);
       if (!activated) {
         // Avant démarrage : progression du TAMPON de démarrage et
@@ -1417,7 +1427,7 @@ export function VideoWorkspaceModal({
     };
 
     const maybeActivate = () => {
-      if (activated || !alive()) return;
+      if (activated || !alive() || quotaTerminal) return;
       const firstIdx = allSegments.findIndex((seg) => seg.endSec > startPos);
       if (firstIdx === -1) return;
       const audioKey = (i: number) => {
@@ -1503,7 +1513,7 @@ export function VideoWorkspaceModal({
     // s'arrête tout seul quand le run meurt ou quand tout est prêt
     // jusqu'à la fin (100 % uniquement dans ce cas).
     const progressTimer = setInterval(() => {
-      if (!alive() || closedRef.current) {
+      if (!alive() || closedRef.current || quotaTerminal) {
         clearInterval(progressTimer);
         return;
       }
@@ -1542,7 +1552,7 @@ export function VideoWorkspaceModal({
     const enqueueAll = () => enqueueWindow(startPos);
 
     const ttsWorker = async () => {
-      while (alive()) {
+      while (alive() && !quotaTerminal) {
         // Priorité dynamique : les segments proches de la position
         // courante du lecteur passent devant (pas ceux déjà dépassés).
         try {
@@ -1563,6 +1573,7 @@ export function VideoWorkspaceModal({
           const nowPos = ytPlayerRef.current?.getCurrentTime() ?? startPos;
           enqueueWindow(nowPos);
           if (queue.length > 0) continue;
+          if (quotaTerminal) return;
           if (scriptDone && enqueued.size >= allSegments.length) return;
           if (scriptDone && activated && nowPos > totalSec - 5) return;
           await new Promise((r) => setTimeout(r, 500));
@@ -1585,6 +1596,7 @@ export function VideoWorkspaceModal({
           dubAudioCacheKey(video.videoId, lang, segmentKey(allSegments[i]), variant)
         );
         const url = await getSegmentAudioUrl(i, allSegments, profile, lang);
+        if (noteQuotaTerminal()) return;
         if (!alive()) return;
         // Un segment déjà en cache était déjà compté dans readyCount
         // initial : ne jamais le compter deux fois (100 % prématuré).
@@ -1675,7 +1687,7 @@ export function VideoWorkspaceModal({
             allSegments.map((seg) => Math.round(seg.startSec))
           );
           const translateWorker = async () => {
-            while (alive() && batchIdx < batches.length) {
+            while (alive() && !quotaTerminal && batchIdx < batches.length) {
               activityLabel = `traduction ${Math.min(batchIdx + 1, batches.length)}/${batches.length}`;
               const rawBatch = batches[batchIdx++];
               const batch = rawBatch.filter(
@@ -1707,6 +1719,8 @@ export function VideoWorkspaceModal({
                   // Retry unique après pause, sauf quota épuisé :
                   // réessayer brûlerait les crédits gratuits.
                   if (lastDubFailureRef.current === "quota") {
+                    noteQuotaTerminal();
+                    batchIdx = batches.length;
                     failedTranslateRanges.push({
                       start: batch[0].startSec,
                       end: batch[batch.length - 1].endSec,
@@ -1861,7 +1875,7 @@ export function VideoWorkspaceModal({
       let pendingChunks = chunksToGenerate;
       for (
         let round = 0;
-        round < 4 && pendingChunks.length > 0 && !scriptDone;
+        round < 4 && pendingChunks.length > 0 && !scriptDone && !quotaTerminal;
         round++
       ) {
         if (round > 0) {
@@ -1874,7 +1888,7 @@ export function VideoWorkspaceModal({
         }
         const stillFailed: number[] = [];
         for (const c of pendingChunks) {
-        if (scriptDone) break;
+        if (scriptDone || quotaTerminal) break;
         if (!alive()) return;
         const start = c * chunkLen;
         const end = Math.min(totalSec, (c + 1) * chunkLen);
@@ -1911,8 +1925,9 @@ export function VideoWorkspaceModal({
                 lastDubFailureRef.current = j.reason;
               }
             } catch { /* ignore */ }
-            if (lastDubFailureRef.current === "quota") break;
+            if (lastDubFailureRef.current === "quota") { noteQuotaTerminal(); break; }
           }
+          if (quotaTerminal) break;
           if (tryChunk === 0) await new Promise((r) => setTimeout(r, 1200));
         }
         if (!res) {
@@ -2032,6 +2047,7 @@ export function VideoWorkspaceModal({
         await Promise.all(workers);
         return;
       }
+      if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage());
       if (allSegments.length === 0) throw new Error(t.dubErrorMsg);
 
       const finalProfile: SpeakerProfile = detectedProfile ?? {
@@ -2065,7 +2081,7 @@ export function VideoWorkspaceModal({
       updateProgress();
       maybeActivate();
 
-      if (scriptDone) {
+      if (scriptDone && !quotaTerminal) {
         await Promise.all(workers);
       } else {
         // Les voix continuent en arrière-plan pendant la lecture ;
@@ -2075,6 +2091,7 @@ export function VideoWorkspaceModal({
       if (!alive()) return;
       updateProgress();
       maybeActivate();
+      if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage());
       if (!activated) {
         // Jamais de retour silencieux au bouton Doubler (retest 28/12 :
         // préparation à 90 %, tranches avancées, puis rien, aucun
@@ -2086,7 +2103,30 @@ export function VideoWorkspaceModal({
       setDubPreparingMore(!scriptDone);
       switchFallbackRef.current = null;
     } catch (e) {
-      if (alive() && !activated) {
+      if (alive() && !activated && noteQuotaTerminal()) {
+        // Sortie terminale quota : battement arrêté, run clos (workers
+        // stoppés par quotaTerminal + runId), overlay fermé, message
+        // honnête + Réessayer visible, cache conservé, aucun retry
+        // automatique. Les échecs TTS mémorisés sont purgés pour que
+        // la relance manuelle puisse régénérer ce qui manquait.
+        clearInterval(progressTimer);
+        failedAudioRef.current.clear();
+        setDubError(dubFailureMessage());
+        setDubLoading(false);
+        setDubPreparingMore(false);
+        setDubProgress(0);
+        setDubStatusText("");
+        dubModeRef.current = false;
+        keepUserVolumeLevel();
+        dubRunRef.current += 1;
+        if (!closedRef.current) {
+          try {
+            ytPlayerRef.current?.playVideo();
+            setTimeout(() => applyDucking(), 250);
+            setTimeout(() => applyDucking(), 1000);
+          } catch { /* ignore */ }
+        }
+      } else if (alive() && !activated) {
         if (
           attempt === 0 &&
           okAudioCount === 0 &&
