@@ -1706,6 +1706,10 @@ export function VideoWorkspaceModal({
         setDubLoading(false);
         setDubPreparingMore(false);
         keepUserVolumeLevel();
+        // Jamais de pause définitive silencieuse : la vidéo reprend.
+        if (!closedRef.current) {
+          try { ytPlayerRef.current?.playVideo(); } catch { /* ignore */ }
+        }
         await Promise.all(workers);
         return;
       }
@@ -1811,6 +1815,12 @@ export function VideoWorkspaceModal({
           setDubError(e instanceof Error ? e.message : t.dubErrorMsg);
           dubModeRef.current = false;
           keepUserVolumeLevel();
+          // Échec de préparation : message honnête + vidéo relancée +
+          // bouton Réessayer, jamais une pause définitive à 0:03
+          // sans reprise (retest historique 28/12).
+          if (!closedRef.current) {
+            try { ytPlayerRef.current?.playVideo(); } catch { /* ignore */ }
+          }
         }
       }
     } finally {
@@ -2621,7 +2631,18 @@ export function VideoWorkspaceModal({
                   )}
 
                   {dubError && (
-                    <p className="mt-2 text-[11px] font-medium text-red-500">{dubError}</p>
+                    <div className="mt-2 flex items-center gap-2">
+                      <p className="text-[11px] font-medium text-red-500">{dubError}</p>
+                      {!dubActive && !dubLoading && (
+                        <button
+                          type="button"
+                          onClick={() => void startDubbing(dubLang, 0)}
+                          className="shrink-0 rounded-lg border border-red-300 px-2 py-1 text-[11px] font-bold text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950"
+                        >
+                          {activeLang === "fr" ? "Réessayer" : activeLang === "es" ? "Reintentar" : "Retry"}
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <button
