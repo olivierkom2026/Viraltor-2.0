@@ -130,6 +130,7 @@ type YTPlayerInstance = {
   setVolume?: (volume: number) => void;
   getVolume?: () => number;
   unloadModule?: (module: string) => void;
+  setOption?: (module: string, option: string, value: unknown) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   destroy: () => void;
@@ -358,23 +359,35 @@ export function VideoWorkspaceModal({
     if (audioElRef.current) audioElRef.current.volume = dubVolume / 100;
   }, [dubVolume]);
 
-  /** Baisse l'audio original sous la voix doublée (ducking) au lieu de le couper. */
+  /**
+   * Pendant le doublage, le lecteur intégré est coupé à 0 %.
+   * Raison (test live 28/12, vidéo Kevin Trudeau) : certaines vidéos ont
+   * le doublage automatique YouTube dans la langue cible ; le lecteur
+   * jouait cette piste FR à 12 % sous la voix Viraltor, décalées = écho
+   * de phrases répétées. L'API iframe YouTube ne permet pas de
+   * garantir/forcer la piste audio originale, donc aucune superposition
+   * de deux voix n'est tolérée : le curseur Original ne s'applique qu'à
+   * l'original réel, hors doublage (restauration à l'arrêt explicite).
+   * L'UI l'explique honnêtement (originalMutedNote).
+   */
   function applyDucking() {
     const player = ytPlayerRef.current;
     if (!player) return;
     try {
-      // Niveau STRICTEMENT celui du curseur utilisateur : jamais
-      // augmenté ni réduit automatiquement par l'outil (règle Olivier).
-      const v = Math.min(100, Math.max(0, origVolumeRef.current));
-      if (v <= 0) {
-        player.mute();
-      } else {
-        player.unMute();
-        player.setVolume?.(v);
-      }
+      player.mute();
+      player.setVolume?.(0);
+      disablePlayerCaptions(player);
     } catch {
       // ignore
     }
+  }
+
+  /** Sous-titres du lecteur YouTube OFF pendant le doublage (y compris
+   * auto-traduction) : seul le sous-titre Viraltor synchronisé s'affiche. */
+  function disablePlayerCaptions(player: YTPlayerInstance) {
+    try { player.unloadModule?.("captions"); } catch { /* ignore */ }
+    try { player.setOption?.("captions", "track", {}); } catch { /* ignore */ }
+    try { player.setOption?.("cc", "track", {}); } catch { /* ignore */ }
   }
 
   // Ducking CONTINU : pendant la préparation comme pendant la lecture,
@@ -478,16 +491,14 @@ export function VideoWorkspaceModal({
           rel: 0,
           modestbranding: 1,
           cc_load_policy: 0,
-          cc_lang_pref: targetLang,
-          hl: targetLang,
+          iv_load_policy: 3,
+          // PAS de hl/cc_lang_pref dans la langue cible : cela invite
+          // YouTube à servir son doublage automatique + sous-titres
+          // traduits dans cette langue (écho sous la voix Viraltor).
         },
         events: {
           onReady: (e: { target: YTPlayerInstance }) => {
-            try {
-              e.target.unloadModule?.("captions");
-            } catch {
-              // ignore
-            }
+            disablePlayerCaptions(e.target);
             if (dubModeRef.current) applyDucking();
           },
           onStateChange: (e: { data: number }) => {
@@ -701,15 +712,11 @@ export function VideoWorkspaceModal({
         return;
       }
 
-      // Ducking maintenu : original baissé sous la voix, jamais coupé sauf curseur à 0
+      // Lecteur coupé pendant le doublage : jamais de piste doublée
+      // YouTube en écho sous la voix Viraltor (voir applyDucking).
       try {
-        const v = Math.min(100, Math.max(0, origVolumeRef.current));
-        if (v <= 0) {
-          if (typeof player.isMuted === "function" && !player.isMuted()) player.mute();
-        } else {
-          if (typeof player.isMuted === "function" && player.isMuted()) player.unMute();
-          player.setVolume?.(v);
-        }
+        if (typeof player.isMuted !== "function" || !player.isMuted()) player.mute();
+        player.setVolume?.(0);
       } catch {
         // ignore
       }
@@ -1173,11 +1180,7 @@ export function VideoWorkspaceModal({
       playedSegsRef.current.clear();
       lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
       lastTimeRef.current = startPos;
-      try {
-        ytPlayerRef.current?.unloadModule?.("captions");
-      } catch {
-        // ignore
-      }
+      if (ytPlayerRef.current) disablePlayerCaptions(ytPlayerRef.current);
       applyDucking();
       try {
         if (startPos > 1) ytPlayerRef.current?.seekTo(startPos, true);
@@ -2228,7 +2231,7 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · {t.originalVolumeLabel} {origVolume} %
+                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · {t.originalVolumeLabel} 0 %
                   {dubPreparingMore && (
                     <span className="ml-2 normal-case tracking-normal text-slate-500 dark:text-slate-400">
                       · {dubStatusText} ({dubProgress} %)
@@ -2492,17 +2495,20 @@ export function VideoWorkspaceModal({
                   {(dubActive || dubLoading) && (
                     <div className="mt-3 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        🔊 {t.originalVolumeLabel} · {origVolume} %
+                        🔊 {t.originalVolumeLabel} · 0 %
                         <input
                           type="range"
                           min={0}
                           max={60}
                           step={1}
-                          value={origVolume}
-                          onChange={(e) => setOrigVolume(Number(e.target.value))}
+                          value={0}
+                          disabled
                           aria-label={t.originalVolumeLabel}
-                          className="mt-1 w-full accent-[#2563EB]"
+                          className="mt-1 w-full accent-[#2563EB] opacity-50"
                         />
+                        <span className="mt-1 block text-[10px] font-medium leading-snug text-slate-500 dark:text-slate-400">
+                          {t.originalMutedNote}
+                        </span>
                       </label>
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
                         🎧 {t.dubVolumeLabel} · {dubVolume} %
