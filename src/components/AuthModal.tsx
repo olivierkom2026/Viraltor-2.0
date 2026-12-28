@@ -47,10 +47,10 @@ export function AuthModal({
     process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED === "true";
   const googleDisabledMsg =
     uiLang === "fr"
-      ? "La connexion Google n'est pas encore activée. Utilise ton e-mail pour te connecter ou créer un compte."
+      ? "La connexion Google n'est pas encore activée sur Viraltor. Connecte-toi avec ton e-mail et ton mot de passe, ou crée un compte — c'est gratuit."
       : uiLang === "es"
-        ? "El inicio de sesión con Google aún no está activado. Usa tu correo electrónico para iniciar sesión o crear una cuenta."
-        : "Google sign-in is not enabled yet. Use your email to sign in or create an account.";
+        ? "El inicio de sesión con Google aún no está activado en Viraltor. Inicia sesión con tu correo electrónico y contraseña, o crea una cuenta: es gratis."
+        : "Google sign-in is not enabled yet on Viraltor. Sign in with your email and password, or create an account — it's free.";
 
   // Retour navigateur (bfcache / bouton retour après OAuth) : ne jamais
   // laisser le spinner bloqué avec les boutons désactivés indéfiniment.
@@ -354,8 +354,9 @@ export function AuthModal({
             <button
               type="button"
               onClick={handleGoogle}
-              disabled={loading || !configured}
+              disabled={loading || !configured || !googleEnabled}
               aria-disabled={!googleEnabled}
+              aria-describedby={!googleEnabled ? "google-auth-disabled-note" : undefined}
               title={!googleEnabled ? googleDisabledMsg : undefined}
               className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
@@ -379,6 +380,15 @@ export function AuthModal({
               </svg>
               {d.continueWithGoogle}
             </button>
+            {!googleEnabled && (
+              <p
+                id="google-auth-disabled-note"
+                role="note"
+                className="mt-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-center text-[11px] leading-relaxed text-amber-700 dark:text-amber-400"
+              >
+                {googleDisabledMsg}
+              </p>
+            )}
           </>
         )}
       </div>
