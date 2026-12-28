@@ -275,6 +275,14 @@ export function VideoWorkspaceModal({
   // est alors appliqué au lecteur immédiatement, même avant le lancement
   // du doublage, et réappliqué aux changements d'état du lecteur.
   const origVolumeTouchedRef = useRef(false);
+  // Doublage tenté au moins une fois : le niveau EXACT du curseur
+  // (12 % par défaut, ou position mise par l'utilisateur) doit être
+  // réappliqué à chaque changement d'état du lecteur, dès la
+  // préparation et même après un échec quota — le lecteur peut se
+  // réinitialiser à pleine voix au play/buffering (retest Kevin
+  // 28/12 : original audible pendant la préparation quota).
+  // Jamais appliqué avant la première demande de doublage.
+  const dubVolumeAppliedRef = useRef(false);
   // Choix Olivier 28/12 : original à 0 % UNIQUEMENT si YouTube double
   // déjà la vidéo dans la langue cible (écho évité). Partout ailleurs,
   // curseur actif/réglable comme avant. Réactivation manuelle possible.
@@ -664,7 +672,7 @@ export function VideoWorkspaceModal({
             // setVolume/mute d'alors sont ignorés par le lecteur, donc
             // réappliquer ici le niveau exact de l'utilisateur (cause
             // original audible curseur à 0, retest 28/12).
-            if (dubModeRef.current || origVolumeTouchedRef.current) {
+            if (dubModeRef.current || origVolumeTouchedRef.current || dubVolumeAppliedRef.current) {
               applyDucking();
               setTimeout(() => applyDucking(), 250);
             }
@@ -673,7 +681,7 @@ export function VideoWorkspaceModal({
             const waiters = apiChangeWaitersRef.current;
             apiChangeWaitersRef.current = [];
             waiters.forEach((w) => w());
-            if (dubModeRef.current || origVolumeTouchedRef.current) {
+            if (dubModeRef.current || origVolumeTouchedRef.current || dubVolumeAppliedRef.current) {
               applyDucking();
             }
           },
@@ -682,7 +690,7 @@ export function VideoWorkspaceModal({
             // exact du curseur (mode doublage, ou curseur bougé par
             // l'utilisateur avant lancement — le lecteur peut désactiver
             // le mute tout seul au play).
-            if (dubModeRef.current || origVolumeTouchedRef.current) {
+            if (dubModeRef.current || origVolumeTouchedRef.current || dubVolumeAppliedRef.current) {
               applyDucking();
               setTimeout(() => applyDucking(), 250);
             }
@@ -1221,6 +1229,7 @@ export function VideoWorkspaceModal({
     const alive = () => !dubAbortRef.current && dubRunRef.current === runId;
     dubAbortRef.current = false;
     dubModeRef.current = true;
+    dubVolumeAppliedRef.current = true;
     setDubLoading(true);
     setDubError(null);
     setDubErrorLang(null);
@@ -1607,7 +1616,12 @@ export function VideoWorkspaceModal({
           dubAudioCacheKey(video.videoId, lang, segmentKey(allSegments[i]), variant)
         );
         const url = await getSegmentAudioUrl(i, allSegments, profile, lang);
-        if (noteQuotaTerminal()) return;
+        if (noteQuotaTerminal()) {
+          // Quota pendant la lecture : préparation arrière-plan
+          // arrêtée proprement, lecture en cache conservée.
+          if (activated) setDubPreparingMore(false);
+          return;
+        }
         if (!alive()) return;
         // Un segment déjà en cache était déjà compté dans readyCount
         // initial : ne jamais le compter deux fois (100 % prématuré).
@@ -2132,7 +2146,9 @@ export function VideoWorkspaceModal({
         dubRunRef.current += 1;
         if (!closedRef.current) {
           try {
+            keepUserVolumeLevel();
             ytPlayerRef.current?.playVideo();
+            applyDucking();
             setTimeout(() => applyDucking(), 250);
             setTimeout(() => applyDucking(), 1000);
           } catch { /* ignore */ }
