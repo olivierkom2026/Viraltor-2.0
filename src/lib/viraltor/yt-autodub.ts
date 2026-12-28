@@ -40,6 +40,37 @@ function normLang(code: string | null | undefined): string {
   return (code ?? "").trim().toLowerCase().split(/[-_]/)[0];
 }
 
+/**
+ * Extrait les codes de langue d'une liste de pistes exposée par le
+ * lecteur, quel que soit le format réel (non documenté et variable
+ * selon les lecteurs) : languageCode, language, lang, ou id du type
+ * "fr", "fr-FR", ".fr", "a.fr". Sans cela, une piste cible présente
+ * mais décrite autrement que par languageCode restait invisible et
+ * la détection ne se déclenchait jamais (retest Kevin 28/12).
+ */
+export function langCodesFromTracks(tracks: unknown): string[] {
+  if (!Array.isArray(tracks)) return [];
+  const out: string[] = [];
+  for (const tr of tracks) {
+    if (!tr || typeof tr !== "object") continue;
+    const o = tr as Record<string, unknown>;
+    const candidates = [o.languageCode, o.language, o.lang, o.id, o.code];
+    for (const c of candidates) {
+      if (typeof c !== "string" || !c.trim()) continue;
+      const code = normLang(c.replace(/^a\./, "").replace(/^\./, ""));
+      // Un id opaque (hash, "0", "track1") n'est pas un code de langue.
+      if (/^[a-z]{2,3}$/.test(code)) { out.push(code); break; }
+    }
+  }
+  return out;
+}
+
+export function langCodeFromTrack(track: unknown): string | null {
+  if (!track || typeof track !== "object") return null;
+  const codes = langCodesFromTracks([track]);
+  return codes[0] ?? null;
+}
+
 function normTitle(title: string | null | undefined): string {
   return (title ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }

@@ -17,7 +17,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
 writeFileSync(join(dir, "yt-autodub.mjs"), outputText);
-const { assessYtAutoDub } = await import(join(dir, "yt-autodub.mjs"));
+const { assessYtAutoDub, langCodesFromTracks, langCodeFromTrack } = await import(join(dir, "yt-autodub.mjs"));
 
 // 1) Piste audio cible exposée : détecté, confiance haute
 {
@@ -101,4 +101,11 @@ const { assessYtAutoDub } = await import(join(dir, "yt-autodub.mjs"));
   assert.equal(r.detected, false);
 }
 
+// 10) Formats de piste variables exposés par les lecteurs (retest Kevin)
+{
+  assert.deepEqual(langCodesFromTracks([{ languageCode: "fr-FR" }, { language: "en" }, { lang: "es" }, { id: ".fr" }, { id: "a.de" }, { id: "track1" }, null, "fr"]), ["fr", "en", "es", "fr", "de"]);
+  assert.equal(langCodeFromTrack({ id: "fr-FR" }), "fr");
+  assert.equal(langCodeFromTrack(null), null);
+  assert.deepEqual(langCodesFromTracks(undefined), []);
+}
 console.log("verify-yt-autodub: OK");
