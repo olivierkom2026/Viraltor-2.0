@@ -33,12 +33,17 @@ import {
   filterAdjacentDuplicates,
   filterGenericSegments,
   isGenericDubText,
-  isNearDuplicateText,
+  isRepeatedSpokenText,
+  sentenceFingerprints,
   textFingerprint,
+  type SpokenEntry,
 } from "@/lib/viraltor/voice-text";
 import {
   canPlaySegment,
-  normalizeSegmentsForPlayback,
+  cleanCachedDubSegments,
+  dubAudioCacheKey,
+  dubLangFromCacheKey,
+  dubSegmentsCacheKey,
   playedSegmentKey,
   prioritizeSegmentIndexes,
   segmentKey,
@@ -290,7 +295,7 @@ export function VideoWorkspaceModal({
   const lastCaptionRef = useRef("");
   // Répliques déjà prononcées (empreinte + timecode) : garde anti-rejeu
   // à la lecture, indépendante des clés de segment.
-  const spokenRef = useRef<{ fp: string; startSec: number }[]>([]);
+  const spokenRef = useRef<SpokenEntry[]>([]);
   // État à restaurer si une bascule de langue échoue : on ne perd ni le
   // doublage en cours, ni la position.
   const switchFallbackRef = useRef<{
@@ -590,7 +595,7 @@ export function VideoWorkspaceModal({
     const seg = segments[segIndex];
     if (!seg) return Promise.resolve(null);
     const voiceVariant = voiceVariantForSegment(seg, profile?.speakers);
-    const key = `${video.videoId}:${lang}:${segmentKey(seg)}:${voiceVariant}`;
+    const key = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), voiceVariant);
     const cached = audioCacheRef.current.get(key);
     if (cached) return Promise.resolve(cached);
 
@@ -637,7 +642,7 @@ export function VideoWorkspaceModal({
 
   function segmentAudioCacheKey(seg: DubSegment): string {
     const variant = voiceVariantForSegment(seg, speakerProfile?.speakers);
-    return `${video.videoId}:${dubLang}:${segmentKey(seg)}:${variant}`;
+    return dubAudioCacheKey(video.videoId, dubLang, segmentKey(seg), variant);
   }
 
   // Boucle de synchronisation HAUTE PRÉCISION (100 ms) :
@@ -806,11 +811,13 @@ export function VideoWorkspaceModal({
       // Garde anti-rejeu : même réplique (ou quasi identique) déjà
       // prononcée dans les 30 dernières secondes de vidéo = sautée.
       const fp = textFingerprint(seg.text);
-      const alreadySpoken = spokenRef.current.some(
-        (x) =>
-          seg.startSec - x.startSec < 30 &&
-          seg.startSec >= x.startSec &&
-          (x.fp === fp || isNearDuplicateText(x.fp, fp))
+      // Déduplication phrase par phrase, indépendante de l'origine du
+      // segment (cache ancien ou génération fraîche) : retest 28/12,
+      // phrase entendue ×3 noyée dans des segments plus longs.
+      const alreadySpoken = isRepeatedSpokenText(
+        seg.text,
+        spokenRef.current,
+        seg.startSec
       );
       if (alreadySpoken || isGenericDubText(seg.text)) {
         playedSegsRef.current.add(playedSegmentKey(seg));
@@ -854,10 +861,10 @@ export function VideoWorkspaceModal({
             try { a.pause(); } catch { /* ignore */ }
           });
           liveAudioRef.current.clear();
-          spokenRef.current.push({ fp, startSec: seg.startSec });
+          spokenRef.current.push({ fp, sentences: sentenceFingerprints(seg.text), startSec: seg.startSec });
           const audio = new Audio(audioUrl);
           audio.volume = dubVolumeRef.current / 100;
-          const preCalibrated = calibratedRateRef.current.get(`${dubLang}:${segmentKey(seg)}`);
+          const preCalibrated = calibratedRateRef.current.get(dubAudioCacheKey(video.videoId, dubLang, segmentKey(seg), "rate"));
           if (preCalibrated) {
             audio.playbackRate = preCalibrated;
           } else {
@@ -948,7 +955,7 @@ export function VideoWorkspaceModal({
     const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
     const startedAt = Date.now();
 
-    const cachedEntry = segmentsByLangRef.current.get(lang);
+    const cachedEntry = segmentsByLangRef.current.get(dubSegmentsCacheKey(lang));
     const sharedProfile = sharedProfileRef.current;
     // Registre partagé entre langues mais EXTENSIBLE : identité stable
     // pour les voix connues, ajout des nouveaux intervenants réels
@@ -960,7 +967,16 @@ export function VideoWorkspaceModal({
       sharedRegistry
     );
     sharedRegistry = cachedExtended.registry;
-    let allSegments: DubSegment[] = normalizeSegmentsForPlayback(cachedExtended.segments);
+    // Nettoyage du cache à la lecture : doublons/chevauchements/phrases
+    // répétées filtrés avant lecture, cache réécrit nettoyé (aucun appel API).
+    let allSegments: DubSegment[] = cleanCachedDubSegments(cachedExtended.segments);
+    if (cachedEntry) {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
+        segments: allSegments,
+        profile: cachedEntry.profile,
+        complete: cachedEntry.complete,
+      });
+    }
     let detectedProfile: SpeakerProfile | null =
       cachedEntry?.profile ?? sharedProfile ?? null;
     if (detectedProfile && sharedRegistry.length > 0) {
@@ -980,7 +996,7 @@ export function VideoWorkspaceModal({
     let readyCount = allSegments.filter((seg) => {
       const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
       return audioCacheRef.current.has(
-        `${video.videoId}:${lang}:${segmentKey(seg)}:${variant}`
+        dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant)
       );
     }).length;
     let okAudioCount = readyCount;
@@ -1001,7 +1017,7 @@ export function VideoWorkspaceModal({
         const bufferSegs = allSegments.slice(firstIdx, firstIdx + 2);
         const bufferReady = bufferSegs.filter((seg) => {
           const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
-          const key = `${video.videoId}:${lang}:${segmentKey(seg)}:${variant}`;
+          const key = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant);
           return audioCacheRef.current.has(key) || failedAudioRef.current.has(key);
         }).length;
         const pct =
@@ -1039,7 +1055,7 @@ export function VideoWorkspaceModal({
       const audioKey = (i: number) => {
         const seg = allSegments[i];
         const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
-        return `${video.videoId}:${lang}:${segmentKey(seg)}:${variant}`;
+        return dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant);
       };
       const isReady = (i: number) =>
         Boolean(allSegments[i]) && audioCacheRef.current.has(audioKey(i));
@@ -1165,7 +1181,7 @@ export function VideoWorkspaceModal({
             const winSec = Math.max(1.5, allSegments[i].endSec - allSegments[i].startSec);
             // Vitesse resserrée autour de 1,0 : on préserve le naturel de la voix
             const exactRate = Math.min(1.12, Math.max(0.92, realDur / winSec));
-            calibratedRateRef.current.set(`${lang}:${segmentKey(allSegments[i])}`, exactRate);
+            calibratedRateRef.current.set(dubAudioCacheKey(video.videoId, lang, segmentKey(allSegments[i]), "rate"), exactRate);
           }
         }
         updateProgress();
@@ -1190,7 +1206,10 @@ export function VideoWorkspaceModal({
       // par la normalisation).
       if (!scriptDone) {
         const sourceEntry = [...segmentsByLangRef.current.entries()].find(
-          ([otherLang, entry]) => otherLang !== lang && entry.segments.length > 0
+          ([key, entry]) => {
+            const otherLang = dubLangFromCacheKey(key);
+            return otherLang !== null && otherLang !== lang && entry.segments.length > 0;
+          }
         );
         if (sourceEntry) {
           const sourceSegs = [...sourceEntry[1].segments].sort(
@@ -1210,11 +1229,11 @@ export function VideoWorkspaceModal({
           let batchIdx = 0;
           const publishTranslated = () => {
             if (translated.length === 0) return;
-            allSegments = normalizeSegmentsForPlayback(translated);
+            allSegments = cleanCachedDubSegments(translated);
             // Ne pas retraduire ce qui est déjà couvert dans la cible
             void 0;
             setDubSegments(allSegments);
-            segmentsByLangRef.current.set(lang, {
+            segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
               segments: allSegments,
               profile: detectedProfile,
               complete: false,
@@ -1469,14 +1488,14 @@ export function VideoWorkspaceModal({
             );
             // Normalisation anti-répétition : doublons chevauchants du
             // script supprimés, ordre strict, aucun chevauchement.
-            allSegments = normalizeSegmentsForPlayback([
+            allSegments = cleanCachedDubSegments([
               ...allSegments,
               ...freshSegments,
             ]);
             setDubSegments(allSegments);
             // Sauvegarde partielle continue : une bascule de langue
             // pendant la préparation réutilise tout ce qui existe déjà.
-            segmentsByLangRef.current.set(lang, {
+            segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
               segments: allSegments,
               profile: detectedProfile,
               complete: false,
@@ -1524,7 +1543,7 @@ export function VideoWorkspaceModal({
         };
       }
       setSpeakerProfile(finalProfile);
-      segmentsByLangRef.current.set(lang, {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
         segments: allSegments,
         profile: finalProfile,
         complete: true,
@@ -1671,13 +1690,13 @@ export function VideoWorkspaceModal({
   function handleSwitchDubLang(next: string) {
     if (next === dubLang) return;
     const wasDubbing = dubActive || dubLoading;
-    const prevEntry = segmentsByLangRef.current.get(dubLang);
-    const mergedPrev = normalizeSegmentsForPlayback([
+    const prevEntry = segmentsByLangRef.current.get(dubSegmentsCacheKey(dubLang));
+    const mergedPrev = cleanCachedDubSegments([
       ...(prevEntry?.segments ?? []),
       ...dubSegments,
     ]);
     if (mergedPrev.length > 0) {
-      segmentsByLangRef.current.set(dubLang, {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(dubLang), {
         segments: mergedPrev,
         profile: speakerProfile ?? prevEntry?.profile ?? null,
         complete: prevEntry?.complete ?? false,
@@ -1704,8 +1723,16 @@ export function VideoWorkspaceModal({
     if (wasDubbing) applyDucking();
     setDubLang(next);
     dubLangRef.current = next;
-    const cached = segmentsByLangRef.current.get(next);
-    setDubSegments(cached?.segments ?? []);
+    const cached = segmentsByLangRef.current.get(dubSegmentsCacheKey(next));
+    const cleanedCached = cached ? cleanCachedDubSegments(cached.segments) : [];
+    if (cached) {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(next), {
+        segments: cleanedCached,
+        profile: cached.profile,
+        complete: cached.complete,
+      });
+    }
+    setDubSegments(cleanedCached);
     setSpeakerProfile(cached?.profile ?? sharedProfileRef.current);
     setDubError(null);
     // Relance automatique dans la nouvelle langue, à la position courante :
@@ -1782,7 +1809,7 @@ export function VideoWorkspaceModal({
           const source = offline.createBufferSource();
           source.buffer = audioBuffer;
           source.playbackRate.value =
-            calibratedRateRef.current.get(`${dubLang}:${segmentKey(seg)}`) ??
+            calibratedRateRef.current.get(dubAudioCacheKey(video.videoId, dubLang, segmentKey(seg), "rate")) ??
             exportPlaybackRate(audioBuffer.duration, seg.endSec - seg.startSec);
           source.connect(gain);
           source.start(Math.max(0, seg.startSec));
