@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X, Mail, Lock, User, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 import {
   getSupabaseBrowserClient,
@@ -38,6 +38,36 @@ export function AuthModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // Le provider Google doit d'abord être activé dans Supabase Dashboard
+  // (Authentication → Providers → Google). Tant qu'il ne l'est pas,
+  // Supabase renvoie une page JSON brute « Unsupported provider ».
+  // On n'envoie donc l'utilisateur vers Google que si le déploiement
+  // déclare explicitement le provider activé.
+  const googleEnabled =
+    process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED === "true";
+  const googleDisabledMsg =
+    uiLang === "fr"
+      ? "La connexion Google n'est pas encore activée. Utilise ton e-mail pour te connecter ou créer un compte."
+      : uiLang === "es"
+        ? "El inicio de sesión con Google aún no está activado. Usa tu correo electrónico para iniciar sesión o crear una cuenta."
+        : "Google sign-in is not enabled yet. Use your email to sign in or create an account.";
+
+  // Retour navigateur (bfcache / bouton retour après OAuth) : ne jamais
+  // laisser le spinner bloqué avec les boutons désactivés indéfiniment.
+  useEffect(() => {
+    const reset = () => setLoading(false);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reset();
+    };
+    window.addEventListener("pageshow", reset);
+    window.addEventListener("focus", reset);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("pageshow", reset);
+      window.removeEventListener("focus", reset);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -92,6 +122,10 @@ export function AuthModal({
 
   async function handleGoogle() {
     setError(null);
+    if (!googleEnabled) {
+      setError(googleDisabledMsg);
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
       setError(configError);
@@ -106,8 +140,16 @@ export function AuthModal({
         },
       });
       if (err) throw err;
+      // Si la redirection n'a pas lieu (provider refusé, retour arrière),
+      // débloquer l'interface au lieu d'un spinner éternel.
+      window.setTimeout(() => setLoading(false), 8000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : d.genericError);
+      const msg = err instanceof Error ? err.message : d.genericError;
+      setError(
+        /unsupported provider|provider is not enabled/i.test(msg)
+          ? googleDisabledMsg
+          : msg
+      );
       setLoading(false);
     }
   }
@@ -313,6 +355,8 @@ export function AuthModal({
               type="button"
               onClick={handleGoogle}
               disabled={loading || !configured}
+              aria-disabled={!googleEnabled}
+              title={!googleEnabled ? googleDisabledMsg : undefined}
               className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
