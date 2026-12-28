@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { callViraltorAI } from "@/lib/viraltor/ai";
+import { callViraltorAIWithStatus } from "@/lib/viraltor/ai";
 
 export const maxDuration = 60;
 
@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
   const gender = body.primaryGender === "female" ? "female" : "male";
   const ageGroup = body.ageGroup || "adult";
 
-  const ai = await callViraltorAI({
+  const { result: ai, failure } = await callViraltorAIWithStatus({
     system: `Tu es un traducteur de doublage studio professionnel.
 Traduis fidèlement chaque bloc horodaté ci-dessous en ${langName} parlé 100 % naturel et fluide.
 Règles strictes :
@@ -79,11 +79,14 @@ Réponds STRICTEMENT en JSON : {"segments":[{"startSec":0,"endSec":15,"text":"..
     }
   }
 
-  return NextResponse.json({
-    segments: batch.map((b) => ({
-      ...b,
-      gender,
-      ageGroup,
-    })),
-  });
+  // Échec IA : remonter la raison (quota/réseau) au lieu de renvoyer
+  // le texte source en silence, que le client devait deviner.
+  return NextResponse.json(
+    {
+      error: failure === "quota" ? "quota_exceeded" : "translate_failed",
+      reason: failure ?? "unavailable",
+      segments: [],
+    },
+    { status: failure === "quota" ? 429 : 502 }
+  );
 }

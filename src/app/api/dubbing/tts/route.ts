@@ -355,9 +355,9 @@ async function synthesizeWithGemini(
   text: string,
   voiceName: string,
   direction: VoiceDirection
-): Promise<{ buffer: Buffer; contentType: string } | null> {
+): Promise<{ buffer: Buffer; contentType: string } | { failure: "quota" | "network" | "unavailable" }> {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
+  if (!apiKey) return { failure: "unavailable" };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 18000);
   try {
@@ -383,14 +383,16 @@ async function synthesizeWithGemini(
         cache: "no-store",
       }
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return { failure: res.status === 429 || res.status === 403 ? "quota" : "unavailable" };
+    }
     const json = (await res.json()) as {
       candidates?: Array<{
         content?: { parts?: Array<{ inlineData?: { mimeType?: string; data?: string } }> };
       }>;
     };
     const inline = json.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-    if (!inline?.data) return null;
+    if (!inline?.data) return { failure: "unavailable" };
 
     const rawBuffer = Buffer.from(inline.data, "base64");
     const mime = inline.mimeType || "audio/L16;codec=pcm;rate=24000";
@@ -402,7 +404,7 @@ async function synthesizeWithGemini(
     }
     return { buffer: rawBuffer, contentType: mime };
   } catch {
-    return null;
+    return { failure: "network" };
   } finally {
     clearTimeout(timer);
   }
@@ -497,7 +499,7 @@ export async function POST(request: NextRequest) {
   // 1) Tente Gemini TTS
   const geminiVoice = pickGeminiVoice(body.gender, body.ageGroup, body.pace, direction.voiceVariant);
   const geminiRes = await synthesizeWithGemini(spokenText, geminiVoice, direction);
-  if (geminiRes) {
+  if ("buffer" in geminiRes) {
     return new NextResponse(new Uint8Array(geminiRes.buffer), {
       status: 200,
       headers: {
@@ -522,5 +524,9 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  return NextResponse.json({ error: "tts_unavailable" }, { status: 502 });
+  const reason = "failure" in geminiRes ? geminiRes.failure : "unavailable";
+  return NextResponse.json(
+    { error: reason === "quota" ? "quota_exceeded" : "tts_unavailable", reason },
+    { status: reason === "quota" ? 429 : 502 }
+  );
 }

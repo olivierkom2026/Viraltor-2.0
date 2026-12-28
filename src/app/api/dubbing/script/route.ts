@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { callViraltorAI } from "@/lib/viraltor/ai";
+import { callViraltorAIWithStatus, type ViraltorAIFailure } from "@/lib/viraltor/ai";
 import {
   describeRegistryForPrompt,
   normalizeSpeakers,
@@ -269,8 +269,9 @@ Réponds STRICTEMENT en JSON valide :
     pace: "normal",
   };
 
+  let lastFailure: ViraltorAIFailure | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const ai = await callViraltorAI({
+    const { result: ai, failure } = await callViraltorAIWithStatus({
       system,
       prompt: `Synchronise et traduis en ${langName} les vraies prises de parole (avec leurs pauses/silences exacts) entre ${fmtSec(
         chunkStartSec
@@ -361,6 +362,10 @@ Réponds STRICTEMENT en JSON valide :
         // retry
       }
     }
+    if (failure) lastFailure = failure;
+    // Quota/crédits épuisés : un second essai immédiat brûlerait les
+    // crédits gratuits pour le même refus. On remonte la raison.
+    if (failure === "quota") break;
     if (attempt === 0) {
       await new Promise((r) => setTimeout(r, 1500));
     }
@@ -368,7 +373,8 @@ Réponds STRICTEMENT en JSON valide :
 
   return NextResponse.json(
     {
-      error: "dubbing_chunk_failed",
+      error: lastFailure === "quota" ? "quota_exceeded" : "dubbing_chunk_failed",
+      reason: lastFailure ?? "unavailable",
       totalDurationSec,
       chunkStartSec,
       chunkEndSec,
@@ -376,6 +382,6 @@ Réponds STRICTEMENT en JSON valide :
       speakers: registry,
       segments: [],
     },
-    { status: 502 }
+    { status: lastFailure === "quota" ? 429 : 502 }
   );
 }
