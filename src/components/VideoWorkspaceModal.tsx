@@ -317,6 +317,11 @@ export function VideoWorkspaceModal({
   const dubModeRef = useRef(false);
   // Audios TTS en échec : ne bloquent jamais l'activation (segment sauté)
   const failedAudioRef = useRef<Set<string>>(new Set());
+  // Dernière raison d'échec API (quota/réseau/indisponible), remontée
+  // par les routes doublage : jamais d'échec silencieux sans message
+  // (retest 28/12 : retour au bouton Doubler sans aucune explication).
+  // Mécanique commune à toutes les langues, messages traduits (i18n).
+  const lastDubFailureRef = useRef<"quota" | "network" | "unavailable" | null>(null);
   // Plages de script réellement générées (recalage si la lecture les dépasse)
   const coveredRangesRef = useRef<{ start: number; end: number }[]>([]);
   const dubScriptDoneRef = useRef(false);
@@ -802,6 +807,14 @@ export function VideoWorkspaceModal({
     };
   }, [video.videoId]);
 
+  function dubFailureMessage(): string {
+    return lastDubFailureRef.current === "quota"
+      ? t.dubQuotaMsg
+      : lastDubFailureRef.current === "network"
+        ? t.dubNetworkMsg
+        : t.dubErrorMsg;
+  }
+
   // Génère / met en cache la voix studio HD Gemini TTS (homme/femme + ton + rythme)
   function getSegmentAudioUrl(
     segIndex: number,
@@ -838,6 +851,12 @@ export function VideoWorkspaceModal({
         });
         if (!res.ok) {
           failedAudioRef.current.add(key);
+          try {
+            const j = (await res.json()) as { reason?: string };
+            if (j.reason === "quota" || j.reason === "network" || j.reason === "unavailable") {
+              lastDubFailureRef.current = j.reason;
+            }
+          } catch { /* raison illisible : message générique */ }
           return null;
         }
         const blob = await res.blob();
@@ -847,6 +866,7 @@ export function VideoWorkspaceModal({
         return url;
       } catch {
         failedAudioRef.current.add(key);
+        if (!lastDubFailureRef.current) lastDubFailureRef.current = "network";
         return null;
       } finally {
         inflightAudioRef.current.delete(key);
@@ -1181,6 +1201,7 @@ export function VideoWorkspaceModal({
     dubModeRef.current = true;
     setDubLoading(true);
     setDubError(null);
+    lastDubFailureRef.current = null;
     setDubProgress(0);
     setDubStatusText(`${t.dubPreparingTitle} (${lang.toUpperCase()})…`);
     origVolumeRef.current = origVolume;
@@ -1658,7 +1679,21 @@ export function VideoWorkspaceModal({
                   }),
                 });
                 if (!res.ok) {
-                  // Retry unique après pause (quota transitoire)
+                  try {
+                    const j = (await res.clone().json()) as { reason?: string };
+                    if (j.reason === "quota" || j.reason === "network" || j.reason === "unavailable") {
+                      lastDubFailureRef.current = j.reason;
+                    }
+                  } catch { /* ignore */ }
+                  // Retry unique après pause, sauf quota épuisé :
+                  // réessayer brûlerait les crédits gratuits.
+                  if (lastDubFailureRef.current === "quota") {
+                    failedTranslateRanges.push({
+                      start: batch[0].startSec,
+                      end: batch[batch.length - 1].endSec,
+                    });
+                    continue;
+                  }
                   await new Promise((r) => setTimeout(r, 1500));
                   if (!alive()) return;
                   const retry = await fetch("/api/dubbing/translate-batch", {
@@ -1846,9 +1881,19 @@ export function VideoWorkspaceModal({
             });
           } catch {
             res = null;
+            if (!lastDubFailureRef.current) lastDubFailureRef.current = "network";
           }
           if (!alive()) return;
           if (res?.ok) break;
+          if (res && !res.ok) {
+            try {
+              const j = (await res.clone().json()) as { reason?: string };
+              if (j.reason === "quota" || j.reason === "network" || j.reason === "unavailable") {
+                lastDubFailureRef.current = j.reason;
+              }
+            } catch { /* ignore */ }
+            if (lastDubFailureRef.current === "quota") break;
+          }
           if (tryChunk === 0) await new Promise((r) => setTimeout(r, 1200));
         }
         if (!res) {
@@ -2009,28 +2054,51 @@ export function VideoWorkspaceModal({
         void Promise.all(workers).catch(() => {});
       }
       if (!alive()) return;
-      if (okAudioCount === 0 && scriptDone) throw new Error(t.dubErrorMsg);
       updateProgress();
+      maybeActivate();
+      if (!activated) {
+        // Jamais de retour silencieux au bouton Doubler (retest 28/12 :
+        // préparation à 90 %, tranches avancées, puis rien, aucun
+        // message). Sans activation, on remonte la raison honnête
+        // (quota/réseau/générique) avec Réessayer ; le cache segments
+        // et audio est conservé pour une relance économe en quota.
+        throw new Error(dubFailureMessage());
+      }
       setDubPreparingMore(!scriptDone);
       switchFallbackRef.current = null;
-      maybeActivate();
     } catch (e) {
       if (alive() && !activated) {
-        if (attempt === 0 && okAudioCount === 0 && !switchFallbackRef.current) {
+        if (
+          attempt === 0 &&
+          okAudioCount === 0 &&
+          !switchFallbackRef.current &&
+          lastDubFailureRef.current !== "quota"
+        ) {
           // Purger les échecs TTS mémorisés pour repartir proprement
           failedAudioRef.current.clear();
           // Retry automatique silencieux, une fois, avant l'erreur.
           await startDubbing(lang, 1);
           return;
         }
-        if (allSegments.length > 0) {
-          // Segments utilisables malgré l'échec partiel : pas d'erreur
-          // bloquante, le tampon de démarrage décidera.
+        if (allSegments.length > 0 && !switchFallbackRef.current) {
+          // Segments en cache mais aucune activation : message honnête
+          // visible + Réessayer, jamais un statut caché derrière
+          // l'overlay disparu (cause prouvée du retour silencieux).
           maybeActivate();
           if (!activated) {
-            setDubStatusText(
-              `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount} segments prêts`
-            );
+            // Clore ce run : les workers d'arrière-plan ne doivent pas
+            // réactiver le doublage après l'erreur affichée.
+            dubRunRef.current += 1;
+            setDubError(dubFailureMessage());
+            dubModeRef.current = false;
+            keepUserVolumeLevel();
+            if (!closedRef.current) {
+              try {
+                ytPlayerRef.current?.playVideo();
+                setTimeout(() => applyDucking(), 250);
+                setTimeout(() => applyDucking(), 1000);
+              } catch { /* ignore */ }
+            }
           }
         } else if (switchFallbackRef.current) {
           // Bascule échouée : restaurer l'ancienne langue, la position
@@ -2067,24 +2135,40 @@ export function VideoWorkspaceModal({
             setTimeout(() => applyDucking(), 300);
           } catch { /* ignore */ }
         } else {
-          setDubError(e instanceof Error ? e.message : t.dubErrorMsg);
+          dubRunRef.current += 1;
+          setDubError(
+            lastDubFailureRef.current
+              ? dubFailureMessage()
+              : e instanceof Error
+                ? e.message
+                : t.dubErrorMsg
+          );
           dubModeRef.current = false;
           keepUserVolumeLevel();
           // Échec de préparation : message honnête + vidéo relancée +
           // bouton Réessayer, jamais une pause définitive à 0:03
           // sans reprise (retest historique 28/12).
           if (!closedRef.current) {
-            try { ytPlayerRef.current?.playVideo(); } catch { /* ignore */ }
+            try {
+              ytPlayerRef.current?.playVideo();
+              // Le play peut réactiver le son : réappliquer exactement
+              // le niveau du curseur (0 reste 0, fragments audibles).
+              setTimeout(() => applyDucking(), 250);
+              setTimeout(() => applyDucking(), 1000);
+            } catch { /* ignore */ }
           }
         }
       }
     } finally {
-      if (alive() && !activated && attempt > 0) setDubLoading(false);
-      if (alive() && !activated && allSegments.length > 0 && dubError === null) {
-        // Échec partiel avec segments utilisables : sortir de l'overlay
-        // de préparation, le cache permettra une relance immédiate.
-        setDubLoading(false);
-        setDubPreparingMore(true);
+      if (!activated) {
+        // Run terminé sans activation : arrêter le battement de ce run
+        // (il continuait à mettre à jour un statut invisible) et
+        // sortir de l'overlay. Le message d'erreur, lui, reste visible.
+        clearInterval(progressTimer);
+        if (alive()) {
+          setDubLoading(false);
+          setDubPreparingMore(false);
+        }
       }
     }
   }
