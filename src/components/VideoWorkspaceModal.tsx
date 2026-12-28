@@ -269,6 +269,10 @@ export function VideoWorkspaceModal({
   const [dubSegments, setDubSegments] = useState<DubSegment[]>([]);
   const [currentCaption, setCurrentCaption] = useState<string>("");
   const currentSegIdxRef = useRef<number>(-1);
+  // Identité du segment en cours de lecture : les index bougent quand une
+  // tranche fusionne dans la liste ; sans remappage, l'index pointait un
+  // autre segment (arrêt/relecture d'un passage déjà prononcé).
+  const currentSegKeyRef = useRef<string | null>(null);
   // Segments déjà lus, par identité stable (jamais rejoués) + curseur monotone
   const playedSegsRef = useRef<Set<string>>(new Set());
   const lastPlayedStartRef = useRef<number>(Number.NEGATIVE_INFINITY);
@@ -385,6 +389,13 @@ export function VideoWorkspaceModal({
     applyDucking();
     const iv = setInterval(() => {
       if (dubModeRef.current) applyDucking();
+      // Préparation initiale : vidéo tenue en pause tant que le doublage
+      // n'est pas prêt (règle Olivier : si le doublage d'une séquence
+      // n'est pas fait, la vidéo s'arrête, puis continue quand il est
+      // résolu) — jamais l'original seul qui avance pendant l'attente.
+      if (dubLoading && !dubActiveRef.current) {
+        try { ytPlayerRef.current?.pauseVideo(); } catch { /* ignore */ }
+      }
     }, 400);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -523,6 +534,7 @@ export function VideoWorkspaceModal({
       }
       if (dubActiveRef.current) {
         currentSegIdxRef.current = -1;
+        currentSegKeyRef.current = null;
         // Recul/avance manuel explicite : les segments à partir de la
         // nouvelle position redeviennent jouables, curseur réinitialisé.
         for (const seg of dubSegments) {
@@ -569,6 +581,7 @@ export function VideoWorkspaceModal({
     setDubStatusText("");
     setCurrentCaption("");
     currentSegIdxRef.current = -1;
+    currentSegKeyRef.current = null;
     playedSegsRef.current.clear();
     lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
     isSwitchingSegRef.current = false;
@@ -712,6 +725,7 @@ export function VideoWorkspaceModal({
         lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
         spokenRef.current = spokenRef.current.filter((x) => x.startSec < curTime);
         currentSegIdxRef.current = -1;
+        currentSegKeyRef.current = null;
         if (audioElRef.current) {
           audioElRef.current.pause();
           audioElRef.current = null;
@@ -751,6 +765,16 @@ export function VideoWorkspaceModal({
       }
       if (state !== 1 || isSwitchingSegRef.current) return;
 
+      // Remappage de l'index courant après fusion de tranche : retrouver
+      // le segment réellement en lecture par son identité, pas son index.
+      if (currentSegKeyRef.current) {
+        const remapped = dubSegments.findIndex(
+          (s) => playedSegmentKey(s) === currentSegKeyRef.current
+        );
+        currentSegIdxRef.current = remapped;
+        if (remapped === -1) currentSegKeyRef.current = null;
+      }
+
       // Arrêt STRICT dès que la personne dans la vidéo a fini sa réplique (respect exact des silences !)
       if (currentSegIdxRef.current >= 0) {
         const activeSeg = dubSegments[currentSegIdxRef.current];
@@ -765,6 +789,7 @@ export function VideoWorkspaceModal({
             audioElRef.current = null;
           }
           currentSegIdxRef.current = -1;
+          currentSegKeyRef.current = null;
           // Garder le dernier segment affiché plutôt qu'un vide/« … »
           setCurrentCaption(lastCaptionRef.current || dubStatusText || t.dubPreparingTitle);
         }
@@ -854,6 +879,7 @@ export function VideoWorkspaceModal({
       }
       isSwitchingSegRef.current = true;
       currentSegIdxRef.current = idx;
+      currentSegKeyRef.current = playedSegmentKey(seg);
       playedSegsRef.current.add(playedSegmentKey(seg));
       lastPlayedStartRef.current = seg.startSec;
 
@@ -881,6 +907,7 @@ export function VideoWorkspaceModal({
           // Trop tard pour cette réplique : on ne la joue pas en retard,
           // la suivante prendra le relais à son timecode.
           currentSegIdxRef.current = -1;
+          currentSegKeyRef.current = null;
           return;
         }
 
@@ -917,16 +944,18 @@ export function VideoWorkspaceModal({
           // doublage arrêté) entre la création et le démarrage réel de la
           // voix, la couper dès qu'elle tente de jouer.
           audio.onplaying = () => {
-            if (closedRef.current || !dubActiveRef.current) killAudio(audio);
+            if (closedRef.current || !dubActiveRef.current) {
+              killAudio(audio);
+              return;
+            }
+            // Sous-titre affiché au démarrage RÉEL de la voix : l'afficher
+            // à la création de l'audio le mettait en avance de quelques
+            // secondes sur la parole entendue (retest Kevin Trudeau).
+            if (!isGenericDubText(seg.text)) {
+              lastCaptionRef.current = seg.text;
+              setCurrentCaption(seg.text);
+            }
           };
-          // Sous-titre affiché au démarrage réel de la voix (pas avant),
-          // jamais « … » seul : statut ou dernier segment à la place.
-          if (!isGenericDubText(seg.text)) {
-            lastCaptionRef.current = seg.text;
-            setCurrentCaption(seg.text);
-          } else {
-            setCurrentCaption(lastCaptionRef.current || dubStatusText || t.dubPreparingTitle);
-          }
           if (closedRef.current || !dubActiveRef.current) {
             killAudio(audio);
             return;
@@ -1150,7 +1179,11 @@ export function VideoWorkspaceModal({
         );
         if (settled >= 3) break;
       }
-      const enough = settled >= 2 || coverageSec >= 10 || scriptDone;
+      // Démarrage dès la première réplique prête couvrant ~5 s (retest :
+      // 29 s d'anglais seul en attendant un tampon de 2 segments/10 s),
+      // sans précipiter : la pause de recalage prend le relais si la
+      // suite n'est pas prête, annoncée, jamais un vide silencieux.
+      const enough = (settled >= 1 && coverageSec >= 5) || settled >= 2 || scriptDone;
       if (!enough) return;
       // Trou de script avant le premier segment non confirmé comme
       // silence : attendre la tranche plutôt que jouer l'original seul.
@@ -1165,6 +1198,7 @@ export function VideoWorkspaceModal({
       setDubLoading(false);
       setDubPreparingMore(!scriptDone || readyCount < allSegments.length);
       currentSegIdxRef.current = -1;
+      currentSegKeyRef.current = null;
       playedSegsRef.current.clear();
       lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
       lastTimeRef.current = startPos;
