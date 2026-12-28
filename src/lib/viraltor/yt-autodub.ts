@@ -15,9 +15,10 @@
  *     (méthodes non documentées getAvailableAudioTracks/getAudioTrack,
  *     présentes sur certains lecteurs seulement) — signal fort ;
  *  2. piste de sous-titres dans la langue cible (getOption captions
- *     tracklist) ET titre servi par le lecteur différent du titre
- *     original connu (YouTube traduit le titre quand son doublage
- *     automatique est actif) — signal probable, les deux ensemble ;
+ *     tracklist) ET (titre servi par le lecteur différent du titre
+ *     original connu — YouTube traduit le titre quand son doublage
+ *     automatique est actif — OU piste de sous-titres courante déjà
+ *     dans la langue cible) — signal probable, en combinaison ;
  *  3. piste de sous-titres cible seule : insuffisant (beaucoup de
  *     vidéos ont des sous-titres traduits sans doublage audio) —
  *     comportement actuel inchangé.
@@ -28,7 +29,11 @@ export type YtAutoDubAssessment = {
   /** true = original à couper pendant le doublage Viraltor (choix Olivier). */
   detected: boolean;
   confidence: "high" | "probable" | "none";
-  reason: "audio-track" | "captions+translated-title" | "none";
+  reason:
+    | "audio-track"
+    | "captions+translated-title"
+    | "captions+current-track"
+    | "none";
 };
 
 function normLang(code: string | null | undefined): string {
@@ -46,6 +51,8 @@ export function assessYtAutoDub(input: {
   audioTrackLangs?: string[];
   /** Langues des pistes de sous-titres exposées par le lecteur. */
   captionTrackLangs?: string[];
+  /** Langue de la piste de sous-titres courante du lecteur, si exposée. */
+  currentCaptionLang?: string | null;
   /** Titre servi par le lecteur (getVideoData), si disponible. */
   playerTitle?: string | null;
   /** Titre original connu (résultat de recherche Viraltor). */
@@ -70,6 +77,16 @@ export function assessYtAutoDub(input: {
     playerTitle.length > 0 && originalTitle.length > 0 && playerTitle !== originalTitle;
   if (captionLangs.includes(target) && titleTranslated) {
     return { detected: true, confidence: "probable", reason: "captions+translated-title" };
+  }
+  // Piste courante déjà dans la langue cible, en combinaison avec la
+  // présence de cette piste dans la liste : jamais les sous-titres
+  // cible seuls (une vidéo normale peut avoir des sous-titres traduits
+  // sans doublage audio — on ne coupe jamais l'original à tort).
+  if (
+    captionLangs.includes(target) &&
+    normLang(input.currentCaptionLang) === target
+  ) {
+    return { detected: true, confidence: "probable", reason: "captions+current-track" };
   }
 
   return { detected: false, confidence: "none", reason: "none" };

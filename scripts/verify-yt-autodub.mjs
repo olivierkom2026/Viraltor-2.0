@@ -64,4 +64,41 @@ const { assessYtAutoDub } = await import(join(dir, "yt-autodub.mjs"));
   assert.equal(r.detected, true);
 }
 
+// 7) Sous-titres cible + piste courante cible : probable (audit 28/12)
+{
+  const r = assessYtAutoDub({
+    targetLang: "fr",
+    originalLang: "en",
+    captionTrackLangs: ["en", "fr"],
+    currentCaptionLang: "fr-FR",
+    playerTitle: "You Say You Want to be Rich. Prove It.",
+    originalTitle: "You Say You Want to be Rich. Prove It.",
+  });
+  assert.equal(r.detected, true);
+  assert.equal(r.confidence, "probable");
+  assert.equal(r.reason, "captions+current-track");
+}
+// 8) Piste courante cible sans piste cible dans la liste : insuffisant
+{
+  const r = assessYtAutoDub({
+    targetLang: "fr",
+    originalLang: "en",
+    captionTrackLangs: ["en"],
+    currentCaptionLang: "fr",
+  });
+  assert.equal(r.detected, false);
+}
+// 9) Sous-titres cible + piste courante dans une autre langue : non
+{
+  const r = assessYtAutoDub({
+    targetLang: "fr",
+    originalLang: "en",
+    captionTrackLangs: ["en", "fr", "es"],
+    currentCaptionLang: "es",
+    playerTitle: "You Say You Want to be Rich. Prove It.",
+    originalTitle: "You Say You Want to be Rich. Prove It.",
+  });
+  assert.equal(r.detected, false);
+}
+
 console.log("verify-yt-autodub: OK");
