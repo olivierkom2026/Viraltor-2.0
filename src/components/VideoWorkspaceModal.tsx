@@ -41,6 +41,7 @@ import {
 import {
   contiguousReadySpanSec,
   dubBufferTargetSec,
+  dubPrepProgressPct,
   nextUnplayedSegment,
   cleanCachedDubSegments,
   dubAudioCacheKey,
@@ -1478,13 +1479,30 @@ export function VideoWorkspaceModal({
           (acc, r) => acc + Math.max(0, Math.min(r.end, totalSec) - r.start),
           0
         );
-        const pct =
-          bufferSegs.length === 0
-            ? Math.min(90, Math.round((coveredSecPre / Math.max(1, totalSec)) * 90))
-            : Math.min(
-                90,
-                Math.round((bufferReady / Math.max(1, bufferSegs.length)) * 90)
-              );
+        // Progression honnête (Kevin 18e4f86 : 90 % figé, début non
+        // analysé) : le tampon comptait des segments ultérieurs prêts.
+        // Début manquant = plafond 50 % ; ensuite span audio contigu
+        // réellement prêt rapporté au tampon cible.
+        const coveredUntilPre = coveredRangesRef.current
+          .filter((r) => r.start <= startPos + 2)
+          .reduce((mx, r) => Math.max(mx, r.end), 0);
+        const pct = dubPrepProgressPct({
+          startHoleSec:
+            allSegments.length > 0
+              ? startCoverageHoleSec(allSegments, startPos, bufferTarget)
+              : Number.POSITIVE_INFINITY,
+          contiguousReadySpanSec: contiguousReadySpanSec(
+            allSegments,
+            startPos,
+            (seg) => hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers),
+            (seg) =>
+              hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers) ||
+              hasFailedAudioForSegment(seg, lang),
+            scriptDone ? Number.POSITIVE_INFINITY : coveredUntilPre
+          ),
+          bufferTargetSec: bufferTarget,
+          scriptCoveredRatio: coveredSecPre / Math.max(1, totalSec),
+        });
         setDubProgress(pct);
         const elapsed = Math.max(1, (Date.now() - startedAt) / 1000);
         const rate = okAudioCount / elapsed;
@@ -2085,7 +2103,26 @@ export function VideoWorkspaceModal({
       // arrière-plan pendant la lecture, jamais abandonnées en silence
       // avec un script faussement « complet » (retour Olivier 28/12 :
       // 100 % avant la fin, puis vide doublé).
-      let pendingChunks = chunksToGenerate;
+      // Première tranche PLUS PETITE ciblée début (Kevin 18e4f86 :
+      // tranche 0 de 120 s, modèle recevant la vidéo entière, début
+      // sauté systématiquement malgré la seconde analyse identique).
+      // Fenêtre de démarrage de 30 s d'abord, puis le reste de la
+      // tranche : le modèle n'a que le début à décrire, et un échec
+      // du début est connu vite, sans générer toutes les tranches.
+      type ChunkWindow = { c: number; start: number; end: number; focusStart: boolean };
+      const chunkWindows: ChunkWindow[] = [];
+      for (const c of chunksToGenerate) {
+        const wStart = c * chunkLen;
+        const wEnd = Math.min(totalSec, (c + 1) * chunkLen);
+        if (c === firstChunk && wEnd - Math.max(wStart, Math.floor(startPos)) > 45) {
+          const focusEnd = Math.min(wEnd, Math.max(wStart, Math.floor(startPos)) + 30);
+          chunkWindows.push({ c, start: wStart, end: focusEnd, focusStart: true });
+          chunkWindows.push({ c, start: focusEnd, end: wEnd, focusStart: false });
+        } else {
+          chunkWindows.push({ c, start: wStart, end: wEnd, focusStart: c === firstChunk });
+        }
+      }
+      let pendingChunks: ChunkWindow[] = chunkWindows;
       for (
         let round = 0;
         round < 4 && pendingChunks.length > 0 && !scriptDone && !quotaTerminal;
@@ -2099,13 +2136,40 @@ export function VideoWorkspaceModal({
           await new Promise((r) => setTimeout(r, 4000 * round));
           if (!alive()) return;
         }
-        const stillFailed: number[] = [];
-        for (const c of pendingChunks) {
+        const stillFailed: ChunkWindow[] = [];
+        for (const win of pendingChunks) {
+        const c = win.c;
         if (scriptDone || quotaTerminal) break;
         if (!alive()) return;
-        const start = c * chunkLen;
-        const end = Math.min(totalSec, (c + 1) * chunkLen);
-        activityLabel = `tranche ${c + 1}/${totalChunks}`;
+        const start = win.start;
+        const end = win.end;
+        // Échec rapide AVANT les tranches suivantes : fenêtre de
+        // démarrage tentée (round 0), trou persistant, pas d'échec
+        // réseau/quota sur cette fenêtre -> message honnête tout de
+        // suite, sans générer le reste (Kevin 18e4f86, 90 % figé).
+        if (
+          round === 0 &&
+          !win.focusStart &&
+          !activated &&
+          !quotaTerminal &&
+          chunkWindows.some((w) => w.focusStart) &&
+          !stillFailed.some((w) => w.focusStart) &&
+          allSegments.length > 0 &&
+          startCoverageHoleSec(
+            allSegments,
+            startPos,
+            dubBufferTargetSec(
+              totalSec,
+              detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+            )
+          ) > 0
+        ) {
+          startHoleFailed = true;
+          throw new Error(getDict(lang).dubStartCoverageMsg);
+        }
+        activityLabel = win.focusStart
+          ? `début ${Math.round(start)}-${Math.round(end)}s`
+          : `tranche ${c + 1}/${totalChunks}`;
         updateProgress();
         // Retry silencieux une fois par tranche avant d'abandonner.
         let res: Response | null = null;
@@ -2113,6 +2177,8 @@ export function VideoWorkspaceModal({
           try {
             res = await fetch("/api/dubbing/script", {
               method: "POST",
+              // Timeout client : jamais une préparation figée sans fin.
+              signal: AbortSignal.timeout(win.focusStart ? 60000 : 70000),
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 videoId: video.videoId,
@@ -2121,6 +2187,7 @@ export function VideoWorkspaceModal({
                 targetLang: lang,
                 chunkStartSec: start,
                 chunkEndSec: end,
+                focusStart: win.focusStart,
                 speakerProfile: detectedProfile ?? undefined,
                 speakers: detectedProfile?.speakers ?? undefined,
               }),
@@ -2146,7 +2213,7 @@ export function VideoWorkspaceModal({
         if (!res) {
           // Une tranche en échec ne tue plus tout le doublage : on essaie
           // les suivantes, l'erreur ne vient que si rien n'aboutit.
-          stillFailed.push(c);
+          stillFailed.push(win);
           continue;
         }
         if (!alive()) return;
@@ -2254,11 +2321,38 @@ export function VideoWorkspaceModal({
             maybeActivate();
           }
         } else {
-          stillFailed.push(c);
+          stillFailed.push(win);
           // Échecs répétés sans aucun segment : inutile d'épuiser le quota
           // sur toutes les tranches d'une vidéo longue.
           if (allSegments.length === 0 && stillFailed.length >= 3) break;
         }
+        }
+        // ÉCHEC RAPIDE du début (Kevin 18e4f86 : 90 % figé pendant
+        // que toutes les tranches se généraient, message seulement à
+        // la fin, voix jamais démarrée). Si la fenêtre de démarrage
+        // a été tentée et que le trou persiste, on s'arrête tout de
+        // suite avec le message honnête, sans brûler quota ni temps
+        // sur les tranches suivantes.
+        if (
+          round === 0 &&
+          !activated &&
+          !quotaTerminal &&
+          chunkWindows.some((w) => w.focusStart) &&
+          allSegments.length > 0 &&
+          startCoverageHoleSec(
+            allSegments,
+            startPos,
+            dubBufferTargetSec(
+              totalSec,
+              detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+            )
+          ) > 0 &&
+          // seulement si la fenêtre de démarrage n'est pas en échec
+          // réseau/quota transitoire (sinon les rounds la retentent)
+          !stillFailed.some((w) => w.focusStart)
+        ) {
+          startHoleFailed = true;
+          throw new Error(getDict(lang).dubStartCoverageMsg);
         }
         pendingChunks = stillFailed;
         if (allSegments.length === 0 && pendingChunks.length >= 3) break;
