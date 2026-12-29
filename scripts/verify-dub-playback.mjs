@@ -167,8 +167,9 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
 {
   const segs=[seg(50,58,"Réplique tardive"),seg(58,75,"Suite tardive")];
   assert.equal(contiguousReadySpanSec(segs,0,()=>true,()=>true,0),0);
-  // Trou couvert par le script (silence confirmé) : couverture réelle
-  assert.equal(contiguousReadySpanSec(segs,0,()=>true,()=>true,120),75);
+  // Trou initial franc même "couvert" par un cache complet périmé :
+  // jamais un tampon (Kevin edb7ddb, anglais seul 0:25-2:00)
+  assert.equal(contiguousReadySpanSec(segs,0,()=>true,()=>true,120),0);
   // Chaîne cassée par un segment non réglé
   const chain=[seg(0,10,"Un"),seg(10,20,"Deux"),seg(20,40,"Trois")];
   assert.equal(contiguousReadySpanSec(chain,0,(x)=>x.startSec!==10,(x)=>x.startSec!==10,120),10);

@@ -360,6 +360,11 @@ export function contiguousReadySpanSec<T extends PlaybackSegment>(
   );
   if (sorted.length === 0) return 0;
   const first = sorted[0];
+  // Trou initial franc (>10 s) : jamais compté comme tampon, même si
+  // un cache marqué complet prétend le couvrir. Retest Kevin edb7ddb :
+  // segment périmé ultérieur prêt, activation immédiate, anglais seul
+  // 0:25-2:00. Un vrai silence long activera via allRemainingSettled.
+  if (first.startSec > fromSec + 10) return 0;
   if (first.startSec > fromSec + 2 && coveredUntilSec < first.startSec - 1) {
     return 0;
   }
@@ -373,5 +378,5 @@ export function contiguousReadySpanSec<T extends PlaybackSegment>(
     if (isReady(seg)) spanEnd = Math.max(spanEnd, seg.endSec);
     prevEnd = Math.max(prevEnd, seg.endSec);
   }
-  return Math.max(0, spanEnd - fromSec);
+  return Math.max(0, spanEnd - Math.max(fromSec, first.startSec));
 }
