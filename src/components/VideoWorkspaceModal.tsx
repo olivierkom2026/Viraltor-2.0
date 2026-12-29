@@ -1333,10 +1333,12 @@ export function VideoWorkspaceModal({
           detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
         );
         const bufferSegs: DubSegment[] = [];
-        let bufferCov = 0;
-        for (let i = firstIdx; i < allSegments.length && bufferCov < bufferTarget; i++) {
+        for (let i = firstIdx; i < allSegments.length; i++) {
           bufferSegs.push(allSegments[i]);
-          bufferCov += Math.max(0, allSegments[i].endSec - Math.max(allSegments[i].startSec, startPos));
+          // Tampon mesuré en temps vidéo couvert depuis la position,
+          // pas en somme de durées (les chevauchements gonflaient le
+          // tampon affiché : 112 s de préparation, départ réel ~3 min).
+          if (allSegments[i].endSec - startPos >= bufferTarget) break;
         }
         // Échecs TTS jamais comptés comme prêts (audit 28/12 : 95 %
         // affiché alors que l'activation refusait encore de démarrer).
@@ -1435,14 +1437,17 @@ export function VideoWorkspaceModal({
       }
       if (firstReadyIdx === -1) return;
       let settled = 0;
-      let coverageSec = 0;
+      let readySpanSec = 0;
       for (let i = firstIdx; i < allSegments.length && isSettled(i); i++) {
         settled += 1;
-        coverageSec += Math.max(
-          0,
-          allSegments[i].endSec - Math.max(allSegments[i].startSec, startPos)
-        );
-        if (coverageSec >= 45) break;
+        // Couverture AUDIO réellement prête, en temps vidéo depuis la
+        // position : un segment en échec TTS ne compte pas comme
+        // tampon (il sera sauté, pas entendu), et la somme des durées
+        // ne doit pas gonfler l'avance en cas de chevauchements.
+        if (isReady(i)) {
+          readySpanSec = Math.max(readySpanSec, allSegments[i].endSec - startPos);
+        }
+        if (readySpanSec >= 60) break;
       }
       // QUALITÉ > FLEXIBILITÉ (principe Olivier 29/12) : préchargement
       // d'un tampon d'avance avant démarrage, selon difficulté (durée,
@@ -1458,16 +1463,18 @@ export function VideoWorkspaceModal({
         totalSec,
         detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
       );
-      const bufferEnd =
-        firstIdx + settled < allSegments.length
-          ? allSegments[firstIdx + settled - 1]?.endSec ?? 0
-          : Number.POSITIVE_INFINITY;
+      const allRemainingSettled = firstIdx + settled >= allSegments.length;
+      // Le tampon démarre quand l'AUDIO est réellement prêt, jamais
+      // sur le seul script (retest Kevin afac979 : tampon affiché,
+      // bref anglais seul, vrai départ FR ~3 min, retard ensuite).
+      // L'ancien contournement « scriptDone » activait dès la première
+      // réplique prête même sans avance audio, puis la lecture
+      // butait sur les segments non générés. Seule exception : tout
+      // le reste est réglé (vidéo courte / fin atteinte), l'avance
+      // maximale possible est alors déjà là.
       const enough =
         firstReadyIdx !== -1 &&
-        (coverageSec >= bufferTarget ||
-          scriptDone ||
-          bufferEnd >= totalSec - 1 ||
-          firstIdx + settled >= allSegments.length);
+        (readySpanSec >= bufferTarget || allRemainingSettled);
       if (!enough) return;
       // JAMAIS attendre tout le script pour démarrer (retest Kevin
       // 29/12 : préparation jusqu'à la tranche 5/5, 9 segments prêts,
