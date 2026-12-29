@@ -2432,7 +2432,7 @@ export function VideoWorkspaceModal({
         totalSec = parseTimestampToSeconds(video.durationLabel || "");
       }
       const plan = planDubExport(segments, new Set(urls.keys()), totalSec);
-      if (plan.readyIndexes.length === 0) throw new Error(getDict(lang).dubErrorMsg);
+      if (plan.readyIndexes.length === 0) throw new Error(getDict(dubLangRef.current).dubErrorMsg);
 
       const sampleRate = 24000;
       const offline = new OfflineAudioContext(
