@@ -20,7 +20,7 @@ for (const name of ["voice-text", "dub-playback"]) {
   });
   writeFileSync(join(dir, `${name}.mjs`), outputText.replace("./voice-text", "./voice-text.mjs"));
 }
-const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments } =
+const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments, nextUnplayedSegment, contiguousReadySpanSec, playedSegmentKey } =
   await import(join(dir, "dub-playback.mjs"));
 
 const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, text, speakerId });
@@ -153,5 +153,26 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
     seg(9, 16, "Ensuite il raconte son apprentissage du kung fu", "S1"),
   ]);
   assert.equal(out.length, 2);
+}
+// 14) File strictement chronologique quel que soit l'ordre du tableau
+{
+  const segs=[seg(40,48,"Quatrième réplique"),seg(0,8,"Première réplique"),seg(20,28,"Troisième réplique"),seg(9,18,"Deuxième réplique")];
+  assert.equal(nextUnplayedSegment(segs,new Set(),-Infinity).startSec,0);
+  const played=new Set([playedSegmentKey(segs[1]),playedSegmentKey(segs[3])]);
+  assert.equal(nextUnplayedSegment(segs,played,18).startSec,20);
+  // Jamais un segment commençant dans l'intervalle déjà prononcé
+  assert.equal(nextUnplayedSegment(segs,new Set(),28).startSec,40);
+}
+// 15) Tampon contigu : premier segment à 50 s, trou non couvert = 0
+{
+  const segs=[seg(50,58,"Réplique tardive"),seg(58,75,"Suite tardive")];
+  assert.equal(contiguousReadySpanSec(segs,0,()=>true,()=>true,0),0);
+  // Trou couvert par le script (silence confirmé) : couverture réelle
+  assert.equal(contiguousReadySpanSec(segs,0,()=>true,()=>true,120),75);
+  // Chaîne cassée par un segment non réglé
+  const chain=[seg(0,10,"Un"),seg(10,20,"Deux"),seg(20,40,"Trois")];
+  assert.equal(contiguousReadySpanSec(chain,0,(x)=>x.startSec!==10,(x)=>x.startSec!==10,120),10);
+  // Échec TTS réglé : chaîne continue, pas de couverture ajoutée par lui seul
+  assert.equal(contiguousReadySpanSec(chain,0,(x)=>x.startSec!==10,()=>true,120),40);
 }
 console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");

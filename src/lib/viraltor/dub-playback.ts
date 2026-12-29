@@ -298,3 +298,80 @@ export function prioritizeSegmentIndexes<T extends PlaybackSegment>(
   });
   return [...upcoming, ...past];
 }
+
+/** Tri chronologique strict (startSec, puis endSec) — copie, jamais en place. */
+export function sortSegmentsChronologically<T extends PlaybackSegment>(
+  segments: T[]
+): T[] {
+  return [...segments].sort(
+    (a, b) => a.startSec - b.startSec || a.endSec - b.endSec
+  );
+}
+
+/**
+ * Prochain segment à prononcer, en file STRICTEMENT chronologique :
+ * le plus tôt (startSec) jamais joué et ne commençant pas dans
+ * l'intervalle déjà prononcé, quel que soit l'ordre du tableau reçu.
+ * Cause hors-ordre (Kevin 29/12) : la boucle cherchait « un segment
+ * actif à curTime » par findIndex dans l'ordre du tableau ; une liste
+ * fusionnée non triée, ou un segment tardif couvrant curTime, passait
+ * avant un segment plus tôt non joué, ensuite abandonné comme
+ * « dépassé » — répliques hors ordre et trous. Ici une seule file :
+ * on ne prononce que le prochain, dans l'ordre, une seule fois.
+ */
+export function nextUnplayedSegment<T extends PlaybackSegment>(
+  segments: T[],
+  playedKeys: ReadonlySet<string>,
+  lastPlayedEndSec: number
+): T | null {
+  const sorted = sortSegmentsChronologically(segments);
+  for (const seg of sorted) {
+    if (seg.startSec < lastPlayedEndSec - 0.25) continue;
+    if (playedKeys.has(playedSegmentKey(seg))) continue;
+    if (playedKeys.has(segmentKey(seg))) continue;
+    return seg;
+  }
+  return null;
+}
+
+/**
+ * Couverture audio CONTIGUË réellement prête depuis `fromSec`, en
+ * secondes de temps vidéo. Cause départ 50 s sans voix (Kevin 29/12,
+ * HEAD 1d3404a) : le tampon mesurait `endSec - startPos` du segment
+ * prêt le plus loin ; un premier segment commençant à 50 s « couvrait »
+ * donc 75 s de tampon alors que 0-50 s n'avait ni script ni voix —
+ * activation immédiate, intro anglaise seule, puis retard. Ici :
+ * - si le premier segment commence loin après fromSec et que le script
+ *   ne couvre pas ce trou (coveredUntilSec < son début), couverture = 0 ;
+ * - la chaîne s'arrête au premier segment non réglé, et à tout trou
+ *   entre segments que le script ne couvre pas ;
+ * - un segment en échec TTS réglé ne casse pas la chaîne (il sera
+ *   sauté) mais n'ajoute pas de couverture audio.
+ */
+export function contiguousReadySpanSec<T extends PlaybackSegment>(
+  segments: T[],
+  fromSec: number,
+  isReady: (seg: T) => boolean,
+  isSettled: (seg: T) => boolean,
+  coveredUntilSec: number
+): number {
+  const sorted = sortSegmentsChronologically(segments).filter(
+    (seg) => seg.endSec > fromSec
+  );
+  if (sorted.length === 0) return 0;
+  const first = sorted[0];
+  if (first.startSec > fromSec + 2 && coveredUntilSec < first.startSec - 1) {
+    return 0;
+  }
+  let spanEnd = fromSec;
+  let prevEnd = Math.max(fromSec, Math.min(first.startSec, coveredUntilSec));
+  for (const seg of sorted) {
+    if (seg.startSec > prevEnd + 3 && coveredUntilSec < seg.startSec - 1) {
+      break;
+    }
+    if (!isSettled(seg)) break;
+    if (isReady(seg)) spanEnd = Math.max(spanEnd, seg.endSec);
+    prevEnd = Math.max(prevEnd, seg.endSec);
+  }
+  return Math.max(0, spanEnd - fromSec);
+}
