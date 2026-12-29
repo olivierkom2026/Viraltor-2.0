@@ -1866,7 +1866,21 @@ export function VideoWorkspaceModal({
             speakers?: DubSpeaker[];
             noSpeech?: boolean;
           };
-          coveredRangesRef.current.push({ start, end });
+          // Couverture HONNÊTE (retest Kevin 29/12 : continuité rompue
+          // ~2:30, anglais seul curseur 12, bannière figée) : une
+          // tranche OK ne couvre que jusqu'au dernier segment RÉEL
+          // reçu, pas toute la fenêtre. Marquer [start,end] d'office
+          // déclarait le script complet alors que les segments
+          // s'arrêtaient bien avant : ni pause de recalage, ni reprise,
+          // l'original seul en silence. noSpeech explicite = fenêtre
+          // entière couverte (silence confirmé par le serveur strict).
+          const chunkSegs = Array.isArray(json.segments) ? json.segments : [];
+          const chunkCoveredEnd = json.noSpeech
+            ? end
+            : chunkSegs.reduce((mx, seg) => Math.max(mx, seg.endSec), start);
+          if (chunkCoveredEnd > start) {
+            coveredRangesRef.current.push({ start, end: Math.min(end, chunkCoveredEnd) });
+          }
           if (json.noSpeech) {
             // Tranche sans parole (musique seule…) : on continue les
             // autres tranches, sans faux badge ni faux doublage.
@@ -1965,9 +1979,15 @@ export function VideoWorkspaceModal({
         // Plus de raccourci « aucun segment = terminé » : c'est lui qui
         // transformait une seule tranche noSpeech (Kevin, départ 1:03,
         // tranche 2/5) en verdict sur toute la vidéo.
+        const segMaxEnd = allSegments.reduce(
+          (mx, seg) => Math.max(mx, seg.endSec),
+          0
+        );
         scriptDone =
           failedChunks === 0 &&
-          (subsetMode || coveredSec >= totalSec - 1);
+          (subsetMode ||
+            segMaxEnd >= totalSec - 20 ||
+            noSpeechChunkSet.size === totalChunks);
       }
       dubScriptDoneRef.current = scriptDone;
       if (scriptDone) activityLabel = "";
@@ -2890,39 +2910,7 @@ export function VideoWorkspaceModal({
                     {t.dubPromoCopy}
                   </p>
 
-                  <button
-                    type="button"
-                    onClick={toggleSynchronizedDubbing}
-                    disabled={dubLoading}
-                    style={{
-                      backgroundColor: dubActive ? "#DC2626" : "#1D4ED8",
-                      color: "#FFFFFF",
-                      opacity: 1,
-                    }}
-                    className={`mt-3 inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border-2 px-4 py-3.5 text-sm font-extrabold text-white shadow-lg transition-colors sm:min-h-[48px] sm:py-3 ${
-                      dubActive
-                        ? "border-rose-300 bg-rose-600 opacity-100 hover:bg-rose-500 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-rose-300"
-                        : "border-blue-300 bg-[#1D4ED8] opacity-100 hover:bg-[#2563EB] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-300 disabled:cursor-wait disabled:bg-[#1E40AF] disabled:opacity-100"
-                    }`}
-                  >
-                    {dubLoading ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        {t.dubPreparingTitle} ({dubProgress} %)…
-                      </>
-                    ) : dubActive ? (
-                      <>
-                        <VolumeX className="h-4 w-4" />
-                        {t.dubDeactivateBtn}
-                      </>
-                    ) : (
-                      <>
-                        <Headphones className="h-4 w-4" />
-                        {t.dubActivateBtn} {dubLang.toUpperCase()}
-                      </>
-                    )}
-                  </button>
-
+                  {/* Curseurs TOUJOURS visibles avant lancement, au-dessus du bouton (retest 29/12 : absents à l'écran, sous le pli) : niveau exact conservé, jamais remis à 12. */}
                   {true && (
                     <div className="mt-3 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
@@ -2957,6 +2945,39 @@ export function VideoWorkspaceModal({
                       </label>
                     </div>
                   )}
+                  <button
+                    type="button"
+                    onClick={toggleSynchronizedDubbing}
+                    disabled={dubLoading}
+                    style={{
+                      backgroundColor: dubActive ? "#DC2626" : "#1D4ED8",
+                      color: "#FFFFFF",
+                      opacity: 1,
+                    }}
+                    className={`mt-3 inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border-2 px-4 py-3.5 text-sm font-extrabold text-white shadow-lg transition-colors sm:min-h-[48px] sm:py-3 ${
+                      dubActive
+                        ? "border-rose-300 bg-rose-600 opacity-100 hover:bg-rose-500 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-rose-300"
+                        : "border-blue-300 bg-[#1D4ED8] opacity-100 hover:bg-[#2563EB] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-300 disabled:cursor-wait disabled:bg-[#1E40AF] disabled:opacity-100"
+                    }`}
+                  >
+                    {dubLoading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        {t.dubPreparingTitle} ({dubProgress} %)…
+                      </>
+                    ) : dubActive ? (
+                      <>
+                        <VolumeX className="h-4 w-4" />
+                        {t.dubDeactivateBtn}
+                      </>
+                    ) : (
+                      <>
+                        <Headphones className="h-4 w-4" />
+                        {t.dubActivateBtn} {dubLang.toUpperCase()}
+                      </>
+                    )}
+                  </button>
+
 
 
                   {(dubActive || dubSegments.length > 0) && (
