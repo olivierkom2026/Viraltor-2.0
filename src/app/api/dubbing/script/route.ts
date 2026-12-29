@@ -332,6 +332,11 @@ Réponds STRICTEMENT en JSON valide :
   };
 
   let lastFailure: ViraltorAIFailure | null = null;
+  // Meilleur résultat tranche 0 avec trou de début : si la seconde
+  // analyse ciblée échoue ou fait pire, on renvoie celui-ci avec le
+  // trou explicite plutôt que rien (le client décidera honnêtement).
+  let bestStartHole: { segments: DubSegment[]; profile: SpeakerProfile } | null =
+    null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const { result: ai, failure } = await callViraltorAIWithStatus({
       system,
@@ -416,20 +421,38 @@ Réponds STRICTEMENT en JSON valide :
             multiSpeaker: profile.multiSpeaker || registry.length > 1,
             speakers: registry,
           };
+          // Tranche 0 sans segments du début (Kevin cd2cfb1 : trou
+          // 75 s, anglais seul, FR ~3:26) : le modèle a sauté le
+          // début. Seconde analyse CIBLÉE de la tranche 0 avant de
+          // rendre un script troué ; jamais de retry si quota.
+          const startHoleSec = segments[0].startSec - chunkStartSec;
+          if (chunkStartSec === 0 && startHoleSec > 10 && attempt === 0) {
+            bestStartHole = { segments, profile };
+            continue;
+          }
+          const useSegments =
+            bestStartHole &&
+            segments[0].startSec > bestStartHole.segments[0].startSec
+              ? bestStartHole.segments
+              : segments;
           return NextResponse.json({
             totalDurationSec,
             chunkStartSec,
             chunkEndSec,
             noSpeech: false,
+            startHoleSec: Math.max(
+              0,
+              useSegments[0].startSec - chunkStartSec
+            ),
             coverage:
               Math.round(
-                (segments.reduce((acc, seg) => acc + (seg.endSec - seg.startSec), 0) /
+                (useSegments.reduce((acc, seg) => acc + (seg.endSec - seg.startSec), 0) /
                   Math.max(1, chunkEndSec - chunkStartSec)) *
                   100
               ) / 100,
             speakerProfile: profile,
             speakers: registry,
-            segments,
+            segments: useSegments,
           });
         }
         if (segments.length === 0 && !declaredNoSpeech && attempt === 1) {
@@ -451,6 +474,25 @@ Réponds STRICTEMENT en JSON valide :
     if (attempt === 0) {
       await new Promise((r) => setTimeout(r, 1500));
     }
+  }
+
+  if (bestStartHole) {
+    // Seconde analyse tranche 0 échouée : rendre le premier résultat
+    // avec son trou de début explicite, le client ne activera pas
+    // dans l'anglais seul et affichera le message honnête.
+    return NextResponse.json({
+      totalDurationSec,
+      chunkStartSec,
+      chunkEndSec,
+      noSpeech: false,
+      startHoleSec: Math.max(
+        0,
+        bestStartHole.segments[0].startSec - chunkStartSec
+      ),
+      speakerProfile: bestStartHole.profile,
+      speakers: registry,
+      segments: bestStartHole.segments,
+    });
   }
 
   return NextResponse.json(
