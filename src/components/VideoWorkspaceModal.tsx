@@ -1228,6 +1228,22 @@ export function VideoWorkspaceModal({
     const runId = ++dubRunRef.current;
     const alive = () => !dubAbortRef.current && dubRunRef.current === runId;
     dubAbortRef.current = false;
+    // Purge de tout état périmé d'un run/langue précédent AVANT le
+    // tampon : un segment FR ultérieur déjà en mémoire ne doit jamais
+    // jouer pendant que la vidéo est au début (retest Kevin edb7ddb).
+    dubActiveRef.current = false;
+    setDubActive(false);
+    liveAudioRef.current.forEach(killAudio);
+    liveAudioRef.current.clear();
+    if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; }
+    playedSegsRef.current.clear();
+    spokenRef.current = [];
+    currentSegIdxRef.current = -1;
+    currentSegKeyRef.current = null;
+    bufferingRef.current = false;
+    isSwitchingSegRef.current = false;
+    setDubSegments([]);
+    setCurrentCaption("");
     dubModeRef.current = true;
     dubVolumeAppliedRef.current = true;
     setDubLoading(true);
@@ -1247,11 +1263,19 @@ export function VideoWorkspaceModal({
       if (prevVolumeRef.current === null) {
         prevVolumeRef.current = ytPlayerRef.current?.getVolume?.() ?? 100;
       }
+      // Pause AVANT de lire la position : l'autoplay avance pendant
+      // le clic, la position exacte de lancement doit être figée,
+      // puis seek explicite dessus pendant tout le tampon.
+      ytPlayerRef.current?.pauseVideo();
       startPos = resumePos ?? ytPlayerRef.current?.getCurrentTime() ?? 0;
       dubStartPosRef.current = startPos;
-      if (resumePos !== undefined) {
-        try { ytPlayerRef.current?.seekTo(resumePos, true); } catch { /* ignore */ }
-      }
+      lastTimeRef.current = startPos;
+      lastPlayedStartRef.current = startPos;
+      lastPlayedEndRef.current = startPos;
+      try {
+        ytPlayerRef.current?.seekTo(startPos, true);
+        ytPlayerRef.current?.pauseVideo();
+      } catch { /* ignore */ }
       // Niveau du curseur appliqué AVANT pause et sonde : la sonde
       // dure jusqu'à ~2,5 s et loadModule peut réveiller le lecteur ;
       // l'original ne doit jamais être audible à pleine voix pendant
@@ -1320,7 +1344,18 @@ export function VideoWorkspaceModal({
     // la pause de recalage annoncée prendra le relais, jamais l'anglais
     // seul en silence.
     const cachedMaxEnd = allSegments.reduce((mx, seg) => Math.max(mx, seg.endSec), 0);
-    if (scriptDone && cachedMaxEnd < totalSec - 20) {
+    const firstCachedStart = allSegments.length
+      ? Math.min(...allSegments.map((seg) => seg.startSec))
+      : Number.POSITIVE_INFINITY;
+    // Cache "complet" sans segment près du début alors qu'on lance au
+    // début : trou initial non analysé, pas un silence confirmé.
+    // Le marquer incomplet force la régénération de la tranche 0 au
+    // lieu d'activer sur un segment périmé ultérieur (Kevin edb7ddb).
+    if (
+      scriptDone &&
+      (cachedMaxEnd < totalSec - 20 ||
+        (startPos < 20 && firstCachedStart > startPos + 20))
+    ) {
       scriptDone = false;
       if (cachedEntry) {
         segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
