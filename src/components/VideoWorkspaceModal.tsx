@@ -40,7 +40,6 @@ import {
 } from "@/lib/viraltor/voice-text";
 import {
   canPlaySegment,
-  dubBufferTargetSec,
   cleanCachedDubSegments,
   dubAudioCacheKey,
   dubLangFromCacheKey,
@@ -984,7 +983,7 @@ export function VideoWorkspaceModal({
       if (upcomingIdx >= 0 && currentSegIdxRef.current === -1) {
         const upcoming = dubSegments[upcomingIdx];
         if (
-          upcoming.startSec <= curTime + 10 &&
+          upcoming.startSec <= curTime + 4 &&
           !hasCachedAudioForSegment(upcoming, dubLang, speakerProfile?.speakers) &&
           !hasFailedAudioForSegment(upcoming, dubLang)
         ) {
@@ -1327,16 +1326,7 @@ export function VideoWorkspaceModal({
           0,
           allSegments.findIndex((seg) => seg.endSec > startPos)
         );
-        const bufferTarget = dubBufferTargetSec(
-          totalSec,
-          detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
-        );
-        const bufferSegs: DubSegment[] = [];
-        let bufferCov = 0;
-        for (let i = firstIdx; i < allSegments.length && bufferCov < bufferTarget; i++) {
-          bufferSegs.push(allSegments[i]);
-          bufferCov += Math.max(0, allSegments[i].endSec - Math.max(allSegments[i].startSec, startPos));
-        }
+        const bufferSegs = allSegments.slice(firstIdx, firstIdx + 2);
         // Échecs TTS jamais comptés comme prêts (audit 28/12 : 95 %
         // affiché alors que l'activation refusait encore de démarrer).
         const bufferReady = bufferSegs.filter((seg) =>
@@ -1363,10 +1353,10 @@ export function VideoWorkspaceModal({
         const rate = okAudioCount / elapsed;
         const eta =
           bufferSegs.length > 0 && bufferReady >= bufferSegs.length
-            ? " · tampon d'avance prêt, démarrage imminent"
+            ? " · premières répliques prêtes, démarrage imminent"
             : rate > 0.02 && bufferReady < bufferSegs.length
               ? ` · démarrage dans ~${Math.max(2, Math.ceil((bufferSegs.length - bufferReady) / rate))} s`
-              : " · préchargement du tampon d'avance (qualité d'abord)";
+              : " · démarrage dès la première réplique prête";
         setDubStatusText(
           `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount} segment${readyCount > 1 ? "s" : ""} prêt${readyCount > 1 ? "s" : ""}${activityLabel ? ` · ${activityLabel}` : ""} · ${Math.round(elapsed)} s${eta}`
         );
@@ -1441,32 +1431,13 @@ export function VideoWorkspaceModal({
           0,
           allSegments[i].endSec - Math.max(allSegments[i].startSec, startPos)
         );
-        if (coverageSec >= 45) break;
+        if (settled >= 3) break;
       }
-      // QUALITÉ > FLEXIBILITÉ (principe Olivier 29/12) : préchargement
-      // d'un tampon d'avance avant démarrage, selon difficulté (durée,
-      // intervenants). La vidéo ne lit pas sans audio doublé d'avance :
-      // démarrer dès la première réplique laissait la vidéo avancer
-      // avec l'original pendant que le doublage travaillait derrière,
-      // d'où retard et répétitions perçues. La génération continue
-      // ensuite devant la lecture ; si l'avance se perd, pause de
-      // chargement annoncée (boucle de lecture), jamais l'original seul.
-      // Exceptions honnêtes : script terminé, ou tampon atteignant la
-      // fin réelle, ou tous les segments restants réglés.
-      const bufferTarget = dubBufferTargetSec(
-        totalSec,
-        detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
-      );
-      const bufferEnd =
-        firstIdx + settled < allSegments.length
-          ? allSegments[firstIdx + settled - 1]?.endSec ?? 0
-          : Number.POSITIVE_INFINITY;
-      const enough =
-        firstReadyIdx !== -1 &&
-        (coverageSec >= bufferTarget ||
-          scriptDone ||
-          bufferEnd >= totalSec - 1 ||
-          firstIdx + settled >= allSegments.length);
+      // Démarrage dès la première réplique prête ; la pause de
+      // recalage annoncée prend le relais si un trou arrive.
+      void settled;
+      void coverageSec;
+      const enough = firstReadyIdx !== -1;
       if (!enough) return;
       // JAMAIS attendre tout le script pour démarrer (retest Kevin
       // 29/12 : préparation jusqu'à la tranche 5/5, 9 segments prêts,

@@ -20,7 +20,7 @@ for (const name of ["voice-text", "dub-playback"]) {
   });
   writeFileSync(join(dir, `${name}.mjs`), outputText.replace("./voice-text", "./voice-text.mjs"));
 }
-const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec } =
+const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey } =
   await import(join(dir, "dub-playback.mjs"));
 
 const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, text, speakerId });
@@ -113,12 +113,5 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
 {
   assert.equal(canPlaySegment(seg(32, 40, "Même passage décalé", "S2"), new Set(), 30, 38), false);
   assert.equal(canPlaySegment(seg(38, 46, "Réplique suivante"), new Set(), 30, 38), true);
-}
-// 10) Tampon qualité selon difficulté
-{
-  assert.equal(dubBufferTargetSec(120, 1), 20);
-  assert.ok(dubBufferTargetSec(598, 1) >= 25);
-  assert.ok(dubBufferTargetSec(3600, 6) <= 40);
-  assert.ok(dubBufferTargetSec(3600, 6) > dubBufferTargetSec(120, 1));
 }
 console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");
