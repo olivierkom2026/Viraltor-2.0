@@ -254,6 +254,8 @@ export async function POST(request: NextRequest) {
     targetLang?: string;
     chunkStartSec?: number;
     chunkEndSec?: number;
+    /** Fenêtre courte de démarrage : le début doit être analysé en priorité. */
+    focusStart?: boolean;
     speakerProfile?: SpeakerProfile;
     speakers?: Speaker[];
   };
@@ -269,10 +271,14 @@ export async function POST(request: NextRequest) {
   const totalDurationSec = parseDurationLabelToSec(body.durationLabel);
 
   const chunkStartSec = Math.max(0, Math.round(body.chunkStartSec ?? 0));
+  // Fenêtre courte de démarrage autorisée (30 s côté client) : l'ancien
+  // minimum de 20 s n'était pas le blocage, mais demander 0-120 s au
+  // modèle qui reçoit la vidéo entière lui faisait sauter le début.
   const chunkEndSec = Math.min(
     totalDurationSec,
-    Math.max(chunkStartSec + 20, Math.round(body.chunkEndSec ?? Math.min(totalDurationSec, 120)))
+    Math.max(chunkStartSec + 10, Math.round(body.chunkEndSec ?? Math.min(totalDurationSec, 120)))
   );
+  const focusStart = Boolean(body.focusStart) || chunkEndSec - chunkStartSec <= 45;
   const isFirstChunk = chunkStartSec === 0 && !body.speakerProfile;
   // Registre des intervenants : repris du client (tranches précédentes) pour
   // garder la même voix à chaque personne sur toute la vidéo, même longue.
@@ -338,16 +344,30 @@ Réponds STRICTEMENT en JSON valide :
   let bestStartHole: { segments: DubSegment[]; profile: SpeakerProfile } | null =
     null;
   for (let attempt = 0; attempt < 2; attempt++) {
+    // Seconde analyse RÉELLEMENT différente : l'ancien retry renvoyait
+    // exactement le même prompt à température 0,05, donc le même trou
+    // de début, systématiquement. Et 2 x 45 s dépassait maxDuration=60 :
+    // la fonction était tuée avant la fin du second essai. Timeouts
+    // bornés pour tenir dans la route (25+25 s en fenêtre courte).
+    const targetedRetry = attempt === 1 && (focusStart || bestStartHole);
     const { result: ai, failure } = await callViraltorAIWithStatus({
-      system,
-      prompt: `Synchronise et traduis en ${langName} les vraies prises de parole (avec leurs pauses/silences exacts) entre ${fmtSec(
-        chunkStartSec
-      )} et ${fmtSec(chunkEndSec)} de "${body.title || ""}".`,
+      system: targetedRetry
+        ? `${system}
+ANALYSE CIBLÉE DU DÉBUT (second essai, le premier a sauté le début) :
+- Écoute seconde par seconde depuis ${chunkStartSec}s. La première parole audible DOIT ouvrir le premier segment, avec son startSec réel (souvent avant ${chunkStartSec + 10}s).
+- Énumère TOUTES les répliques de la fenêtre dans l'ordre, même très courtes ("merci", une question, un nom) : aucun résumé, aucun saut vers un passage plus tardif.
+- Si tu ne peux pas dater une réplique du début, donne quand même son texte avec le startSec le plus proche entendu plutôt que de l'omettre.`
+        : system,
+      prompt: targetedRetry
+        ? `Début uniquement : transcris et traduis en ${langName} chaque parole entendue entre ${fmtSec(chunkStartSec)} et ${fmtSec(chunkEndSec)}, en commençant par la toute première phrase. Ne commence pas après ${chunkStartSec + 10}s s'il y a de la parole avant.`
+        : `Synchronise et traduis en ${langName} les vraies prises de parole (avec leurs pauses/silences exacts) entre ${fmtSec(
+            chunkStartSec
+          )} et ${fmtSec(chunkEndSec)} de "${body.title || ""}".`,
       youtubeUrl,
       jsonMode: true,
-      temperature: 0.05,
-      maxTokens: 3200,
-      timeoutMs: 45000,
+      temperature: targetedRetry ? 0.2 : 0.05,
+      maxTokens: focusStart ? 1600 : 3200,
+      timeoutMs: focusStart ? 25000 : attempt === 0 ? 40000 : 18000,
       requireWatchedVideo: true,
     });
 
@@ -426,7 +446,7 @@ Réponds STRICTEMENT en JSON valide :
           // début. Seconde analyse CIBLÉE de la tranche 0 avant de
           // rendre un script troué ; jamais de retry si quota.
           const startHoleSec = segments[0].startSec - chunkStartSec;
-          if (chunkStartSec === 0 && startHoleSec > 10 && attempt === 0) {
+          if ((chunkStartSec === 0 || focusStart) && startHoleSec > 10 && attempt === 0) {
             bestStartHole = { segments, profile };
             continue;
           }
