@@ -49,7 +49,7 @@ import {
   segmentKey,
 } from "@/lib/viraltor/dub-playback";
 import { extendRegistryWithSegments, mergeSpeakers } from "@/lib/viraltor/speakers";
-import { assessYtAutoDub, langCodeFromTrack, langCodesFromTracks } from "@/lib/viraltor/yt-autodub";
+import { assessYtAutoDub } from "@/lib/viraltor/yt-autodub";
 import {
   dubExportFilename,
   encodeWavPcm16,
@@ -134,8 +134,8 @@ type YTPlayerInstance = {
   loadModule?: (module: string) => void;
   // Méthodes non documentées, exposées par certains lecteurs seulement :
   // sonde prudente du doublage automatique YouTube (voir yt-autodub.ts).
-  getAvailableAudioTracks?: () => unknown;
-  getAudioTrack?: () => unknown;
+  getAvailableAudioTracks?: () => Array<{ languageCode?: string; id?: string }>;
+  getAudioTrack?: () => { languageCode?: string; id?: string } | null;
   getOption?: (module: string, option: string) => unknown;
   getVideoData?: () => { title?: string } | null;
   playVideo: () => void;
@@ -259,11 +259,6 @@ export function VideoWorkspaceModal({
   // === STUDIO DE DOUBLAGE IA SYNCHRONISÉ (MUTE 100 % + VOIX HD HOMME/FEMME + PROGRESSION) ===
   const playerHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
-  // onApiChange du lecteur : réveille la sonde doublage YouTube dès
-  // qu'un module (captions) finit de s'initialiser, au lieu d'un délai
-  // fixe de 600 ms qui lisait une liste encore vide (retest Kevin).
-  const apiChangeWaitersRef = useRef<Array<() => void>>([]);
-  const playerReadyRef = useRef(false);
   const [dubActive, setDubActive] = useState(false);
   const [dubLoading, setDubLoading] = useState(false);
   const [dubPreparingMore, setDubPreparingMore] = useState(false);
@@ -448,80 +443,53 @@ export function VideoWorkspaceModal({
     ytAutoDubOverrideRef.current = false;
     let detected = false;
     const player = ytPlayerRef.current;
-    // Sonde renforcée (retest Kevin 28/12 : toujours non déclenchée
-    // malgré loadModule). Causes possibles traitées ici, sans jamais
-    // couper un cas normal (signaux en combinaison, voir yt-autodub) :
-    //  1. délai fixe trop court : le module captions s'initialise de
-    //     façon asynchrone et signale onApiChange ; on attend cet
-    //     événement et on relit en boucle bornée (~2,5 s max, vidéo en
-    //     pause de préparation) jusqu'à signal suffisant ou liste
-    //     de pistes non vide ;
-    //  2. variantes de lecture : modules "captions" ET "cc", options
-    //     tracklist/track, pistes audio relues à chaque passage ;
-    //  3. formats de piste variables : languageCode/language/lang/id
-    //     (langCodesFromTracks), pas seulement languageCode ;
-    //  4. titre lecteur relu à chaque passage (getVideoData peut être
-    //     vide au premier appel).
-    // Limite honnête inchangée : si le lecteur n'expose rien de tout
-    // cela, detected reste false et le comportement actuel s'applique.
+    // Cause structurelle de l'échec de détection (audit 28/12) : le
+    // lecteur décharge le module captions à l'ouverture (onReady), donc
+    // getOption("captions", "tracklist") lisait une liste vide et aucun
+    // signal ne pouvait se déclencher, même sur une vidéo réellement
+    // doublée automatiquement par YouTube. Pendant la sonde UNIQUEMENT,
+    // on recharge temporairement le module, on lit la liste des pistes
+    // et la piste courante, puis on le redécharge pour restaurer
+    // exactement l'état des sous-titres actuel (sous-titres Viraltor).
     let captionsLoadedForProbe = false;
     try {
+      const audioTrackLangs: string[] = [];
+      for (const tr of player?.getAvailableAudioTracks?.() ?? []) {
+        if (tr?.languageCode) audioTrackLangs.push(tr.languageCode);
+      }
+      const current = player?.getAudioTrack?.();
+      if (current?.languageCode) audioTrackLangs.push(current.languageCode);
       if (player?.loadModule) {
         try {
           player.loadModule("captions");
           captionsLoadedForProbe = true;
+          // Laisser au module le temps de s'initialiser avant lecture ;
+          // la vidéo est en pause de préparation pendant ce temps.
+          await new Promise((r) => setTimeout(r, 600));
         } catch {
           captionsLoadedForProbe = false;
         }
       }
-      const deadline = Date.now() + 2500;
-      for (;;) {
-        const audioTrackLangs = langCodesFromTracks(
-          player?.getAvailableAudioTracks?.()
-        );
-        const currentAudio = langCodeFromTrack(player?.getAudioTrack?.());
-        if (currentAudio) audioTrackLangs.push(currentAudio);
-        const captionTrackLangs: string[] = [];
-        let currentCaptionLang: string | null = null;
-        for (const mod of ["captions", "cc"]) {
-          captionTrackLangs.push(
-            ...langCodesFromTracks(player?.getOption?.(mod, "tracklist"))
-          );
-          if (!currentCaptionLang) {
-            currentCaptionLang = langCodeFromTrack(
-              player?.getOption?.(mod, "track")
-            );
-          }
+      const captionTrackLangs: string[] = [];
+      const tracklist = player?.getOption?.("captions", "tracklist");
+      if (Array.isArray(tracklist)) {
+        for (const tr of tracklist as Array<{ languageCode?: string }>) {
+          if (tr?.languageCode) captionTrackLangs.push(tr.languageCode);
         }
-        const assessment = assessYtAutoDub({
-          targetLang: lang,
-          originalLang: video.originalLang,
-          audioTrackLangs,
-          captionTrackLangs,
-          currentCaptionLang,
-          playerTitle: player?.getVideoData?.()?.title ?? null,
-          originalTitle: video.originalTitle,
-        });
-        detected = assessment.detected;
-        // loadModule peut réveiller le lecteur : réappliquer le niveau
-        // exact du curseur et la pause à chaque passage de sonde
-        // (fragments originaux audibles curseur à 0, retest 28/12).
-        if (dubModeRef.current) {
-          applyDucking();
-          try { player?.pauseVideo(); } catch { /* ignore */ }
-          applyDucking();
-        }
-        const sawAnyTrack =
-          audioTrackLangs.length > 0 || captionTrackLangs.length > 0;
-        if (detected || sawAnyTrack || Date.now() >= deadline) break;
-        // Attendre onApiChange (module prêt) ou 300 ms, puis relire.
-        await Promise.race([
-          new Promise<void>((resolve) => {
-            apiChangeWaitersRef.current.push(resolve);
-          }),
-          new Promise((r) => setTimeout(r, 300)),
-        ]);
       }
+      const currentTrack = player?.getOption?.("captions", "track") as
+        | { languageCode?: string }
+        | null
+        | undefined;
+      detected = assessYtAutoDub({
+        targetLang: lang,
+        originalLang: video.originalLang,
+        audioTrackLangs,
+        captionTrackLangs,
+        currentCaptionLang: currentTrack?.languageCode ?? null,
+        playerTitle: player?.getVideoData?.()?.title ?? null,
+        originalTitle: video.originalTitle,
+      }).detected;
     } catch {
       detected = false;
     } finally {
@@ -646,7 +614,6 @@ export function VideoWorkspaceModal({
         },
         events: {
           onReady: (e: { target: YTPlayerInstance }) => {
-            playerReadyRef.current = true;
             try {
               e.target.unloadModule?.("captions");
             } catch {
@@ -662,9 +629,6 @@ export function VideoWorkspaceModal({
             }
           },
           onApiChange: () => {
-            const waiters = apiChangeWaitersRef.current;
-            apiChangeWaitersRef.current = [];
-            waiters.forEach((w) => w());
             if (dubModeRef.current || origVolumeTouchedRef.current || dubVolumeAppliedRef.current) {
               applyDucking();
             }
