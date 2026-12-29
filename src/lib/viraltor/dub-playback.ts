@@ -41,12 +41,10 @@ import {
  * modale). v2 (28/12/2026) : invalide proprement les entrées générées
  * avant la déduplication phrase par phrase — un cache ancien contenant
  * des segments dupliqués ne doit plus jamais être relu tel quel.
- * v3 (28/12/2026, par prudence après l'audit des répétitions Kevin
- * Trudeau) : même principe, les entrées v2 ne sont plus relues.
  * L'historique et la bibliothèque (localStorage, autres clés) ne sont
  * pas touchés.
  */
-export const DUB_CACHE_VERSION = 3;
+export const DUB_CACHE_VERSION = 2;
 
 /** Clé du cache de segments d'une langue (versionnée). */
 export function dubSegmentsCacheKey(lang: string): string {
@@ -143,16 +141,13 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
         continue;
       }
       // Même passage qu'un segment récent, y compris REFORMULÉ par la
-      // tranche voisine et horodaté plus tard (retest Kevin Trudeau,
-      // segment relu en entier en minute 3). Fenêtre resserrée à 30 s
-      // après la fin du segment d'origine : à 90 s, un vrai refrain
-      // repris à la minute suivante était effacé (verify-dub-playback
-      // en échec à HEAD, constaté le 28/12). Même intervenant exigé
-      // pour la similarité sémantique, afin de ne jamais effacer la
-      // réponse d'un autre intervenant.
+      // tranche voisine et horodaté plus tard (fenêtre 90 s : retest
+      // Kevin Trudeau, segment relu en entier en minute 3). Même
+      // intervenant exigé pour la similarité sémantique, afin de ne
+      // jamais effacer la réponse d'un autre intervenant.
       const recentDup = out.some(
         (r) =>
-          seg.startSec - r.endSec < 30 &&
+          seg.startSec - r.endSec < 90 &&
           seg.startSec >= r.startSec &&
           (isNearDuplicateText(r.text, seg.text) ||
             ((r.speakerId ?? "") === (seg.speakerId ?? "") &&

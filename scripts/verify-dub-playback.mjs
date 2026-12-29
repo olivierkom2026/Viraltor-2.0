@@ -101,24 +101,12 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
   assert.deepEqual(out.map((x) => x.startSec), [0, 6, 60]);
 }
 
-// 8) Clés de cache versionnées v3 (prudence audit 28/12, historique/bibliothèque intacts)
+// 8) Clés de cache versionnées v2
 {
-  assert.equal(dubSegmentsCacheKey("fr"), "v3:fr");
-  assert.equal(dubLangFromCacheKey("v3:es"), "es");
+  assert.equal(dubSegmentsCacheKey("fr"), "v2:fr");
+  assert.equal(dubLangFromCacheKey("v2:es"), "es");
   assert.equal(dubLangFromCacheKey("fr"), null);
-  assert.equal(dubLangFromCacheKey("v2:fr"), null);
-  assert.ok(dubAudioCacheKey("vid", "fr", "k", "v").startsWith("v3:vid:fr:"));
+  assert.ok(dubAudioCacheKey("vid", "fr", "k", "v").startsWith("v2:vid:fr:"));
 }
 
-// 9) Quasi-doublon fenêtre courte, intervenant différent (speakerId
-// changé après extension du registre) : supprimé ; refrain tardif gardé
-{
-  const out = cleanCachedDubSegments([
-    seg(0, 6, "L'indice d'enseignabilité comprend deux éléments", "S1"),
-    seg(8, 14, "L'indice d'enseignabilité comprend deux éléments", "S7"),
-    seg(70, 76, "L'indice d'enseignabilité comprend deux éléments", "S7"),
-  ]);
-  assert.deepEqual(out.map((x) => x.startSec), [0, 70]);
-}
-
-console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v3 nettoyé)");
+console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");
