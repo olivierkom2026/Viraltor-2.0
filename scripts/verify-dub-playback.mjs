@@ -20,7 +20,7 @@ for (const name of ["voice-text", "dub-playback"]) {
   });
   writeFileSync(join(dir, `${name}.mjs`), outputText.replace("./voice-text", "./voice-text.mjs"));
 }
-const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments, nextUnplayedSegment, contiguousReadySpanSec, playedSegmentKey } =
+const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments, nextUnplayedSegment, contiguousReadySpanSec, startCoverageHoleSec, playedSegmentKey } =
   await import(join(dir, "dub-playback.mjs"));
 
 const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, text, speakerId });
@@ -175,5 +175,24 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
   assert.equal(contiguousReadySpanSec(chain,0,(x)=>x.startSec!==10,(x)=>x.startSec!==10,120),10);
   // Échec TTS réglé : chaîne continue, pas de couverture ajoutée par lui seul
   assert.equal(contiguousReadySpanSec(chain,0,(x)=>x.startSec!==10,()=>true,120),40);
+}
+// 16) Trou de début (Kevin cd2cfb1 : trou 75 s, anglais seul, FR ~3:26)
+{
+  // Tranche 0 sans segment du début : trou = distance au premier segment
+  const late=[seg(75,85,"Première réplique utile"),seg(85,100,"Suite")];
+  assert.equal(startCoverageHoleSec(late,0,25),75);
+  assert.equal(contiguousReadySpanSec(late,0,()=>true,()=>true,Infinity),0);
+  // Premier segment court puis trou de 67 s : le span ne saute plus le
+  // trou même si la couverture déclarée le prétend couvert
+  const gap=[seg(2,8,"Intro courte"),seg(75,90,"Reprise tardive"),seg(90,110,"Suite")];
+  assert.equal(startCoverageHoleSec(gap,0,25),67);
+  assert.equal(contiguousReadySpanSec(gap,0,()=>true,()=>true,Infinity),6);
+  // Début couvert en continu jusqu'au tampon : aucun trou
+  const ok=[seg(1,10,"Un"),seg(10,20,"Deux"),seg(21,32,"Trois"),seg(90,100,"Plus tard")];
+  assert.equal(startCoverageHoleSec(ok,0,25),0);
+  // Trou après le tampon déjà couvert : pas un trou de début
+  assert.equal(startCoverageHoleSec(ok,0,20),0);
+  // Aucun segment : trou infini, jamais d'activation
+  assert.equal(startCoverageHoleSec([],0,25),Infinity);
 }
 console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");

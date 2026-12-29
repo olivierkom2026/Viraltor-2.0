@@ -371,6 +371,13 @@ export function contiguousReadySpanSec<T extends PlaybackSegment>(
   let spanEnd = fromSec;
   let prevEnd = Math.max(fromSec, Math.min(first.startSec, coveredUntilSec));
   for (const seg of sorted) {
+    // Trou franc (>10 s) dans la fenêtre de démarrage : la chaîne casse
+    // TOUJOURS, même si coveredUntilSec prétend le couvrir. Retest Kevin
+    // cd2cfb1 : premier segment court, trou de 75 s, segment suivant
+    // prêt — le span « sautait » le trou via la couverture de tranche
+    // déclarée depuis son début, le tampon paraissait plein, la vidéo
+    // activait et l'anglais seul jouait le trou, voix FR en retard.
+    if (seg.startSec > prevEnd + 10) break;
     if (seg.startSec > prevEnd + 3 && coveredUntilSec < seg.startSec - 1) {
       break;
     }
@@ -379,4 +386,39 @@ export function contiguousReadySpanSec<T extends PlaybackSegment>(
     prevEnd = Math.max(prevEnd, seg.endSec);
   }
   return Math.max(0, spanEnd - Math.max(fromSec, first.startSec));
+}
+
+/**
+ * Trou de couverture au DÉBUT de la fenêtre de démarrage, en secondes
+ * (0 = début couvert). Retest Kevin cd2cfb1 : tranche 0 sans segments
+ * du début (premier segment utile après un trou de 75 s), tampon
+ * activé malgré le trou, anglais seul au début, voix FR seulement
+ * ~3:26 d'écoute avec retard. Deux formes du même défaut :
+ * - premier segment commençant >10 s après la position de lancement ;
+ * - premier segment court puis trou >10 s avant d'avoir couvert le
+ *   tampon d'avance (la couverture de tranche déclarée depuis son
+ *   début masquait le trou).
+ * Un trou >0 interdit l'activation : pause tampon, régénération
+ * ciblée de la tranche de départ, puis message honnête si le trou
+ * persiste — jamais l'original seul qui traverse le trou.
+ */
+export function startCoverageHoleSec<T extends PlaybackSegment>(
+  segments: T[],
+  fromSec: number,
+  bufferTargetSec: number
+): number {
+  const sorted = sortSegmentsChronologically(segments).filter(
+    (seg) => seg.endSec > fromSec
+  );
+  if (sorted.length === 0) return Number.POSITIVE_INFINITY;
+  const first = sorted[0];
+  if (first.startSec > fromSec + 10) return first.startSec - fromSec;
+  let prevEnd = Math.max(fromSec, first.endSec);
+  for (let i = 1; i < sorted.length; i++) {
+    if (prevEnd - fromSec >= bufferTargetSec) return 0;
+    const seg = sorted[i];
+    if (seg.startSec > prevEnd + 10) return seg.startSec - prevEnd;
+    prevEnd = Math.max(prevEnd, seg.endSec);
+  }
+  return 0;
 }
