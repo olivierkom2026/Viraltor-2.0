@@ -50,6 +50,7 @@ import {
   prioritizeSegmentIndexes,
   replaceChunkSegments,
   segmentKey,
+  startCoverageHoleSec,
 } from "@/lib/viraltor/dub-playback";
 import { extendRegistryWithSegments, mergeSpeakers } from "@/lib/viraltor/speakers";
 import {
@@ -1351,9 +1352,22 @@ export function VideoWorkspaceModal({
     // début : trou initial non analysé, pas un silence confirmé.
     // Le marquer incomplet force la régénération de la tranche 0 au
     // lieu d'activer sur un segment périmé ultérieur (Kevin edb7ddb).
+    // Trou de début dans le cache (Kevin cd2cfb1 : trou 75 s, anglais
+    // seul, FR ~3:26) : un cache « complet » avec un trou franc dans
+    // la fenêtre de démarrage n'est pas complet — la tranche de
+    // départ sera régénérée de façon ciblée ci-dessous.
+    const cachedStartHole =
+      allSegments.length > 0
+        ? startCoverageHoleSec(
+            allSegments,
+            startPos,
+            dubBufferTargetSec(totalSec, sharedRegistry.length || 1)
+          )
+        : 0;
     if (
       scriptDone &&
       (cachedMaxEnd < totalSec - 20 ||
+        cachedStartHole > 0 ||
         (startPos < 20 && firstCachedStart > startPos + 20))
     ) {
       scriptDone = false;
@@ -1366,16 +1380,24 @@ export function VideoWorkspaceModal({
       }
     }
     dubScriptDoneRef.current = scriptDone;
+    // Couverture honnête : le cache ne couvre qu'à partir de son
+    // premier segment réel, jamais depuis 0 d'office (c'est ce
+    // « 0 » qui masquait le trou de début de 75 s, Kevin cd2cfb1).
     coveredRangesRef.current = scriptDone
       ? [{ start: 0, end: totalSec }]
-      : cachedMaxEnd > 0
-        ? [{ start: 0, end: cachedMaxEnd }]
+      : cachedMaxEnd > 0 && Number.isFinite(firstCachedStart)
+        ? [{ start: firstCachedStart, end: cachedMaxEnd }]
         : [];
     // Tranches ayant EXPLICITEMENT confirmé noSpeech (serveur strict
     // ae5ee8d). Un compteur seul ne suffit pas : le message « Aucune
     // parole » exige TOUTES les tranches de la vidéo confirmées.
     const noSpeechChunkSet = new Set<number>();
     let activated = false;
+    // Trou de début persistant après régénération ciblée : échec
+    // honnête dédié (message + Réessayer, vidéo en pause au départ),
+    // jamais d'activation dans l'anglais seul ni de retry automatique
+    // qui brûlerait les crédits gratuits (Kevin cd2cfb1).
+    let startHoleFailed = false;
     // État quota TERMINAL (retest 28/12 : préparation figée à 0 %
     // indéfiniment, aucun Réessayer) : dès qu'un quota est signalé,
     // plus aucun appel, worker, battement ni retry automatique ;
@@ -1571,6 +1593,15 @@ export function VideoWorkspaceModal({
         totalSec,
         detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
       );
+      // JAMAIS activer sans couverture du début (Kevin cd2cfb1 :
+      // trou 75 s, tampon activé malgré le trou, anglais seul au
+      // début, voix FR ~3:26 en retard, premier segment répété).
+      // Pause tampon jusqu'à ce que l'audio du début soit prêt ;
+      // si le trou persiste après régénération ciblée de la tranche
+      // de départ, message honnête plus bas, pas d'activation.
+      if (startCoverageHoleSec(allSegments, startPos, bufferTarget) > 0) {
+        return;
+      }
       const allRemainingSettled =
         settled >= allSegments.length - firstIdx && readySpanSec > 0;
       // Le tampon démarre quand l'AUDIO est réellement prêt, jamais
@@ -1817,10 +1848,16 @@ export function VideoWorkspaceModal({
               (mx, seg) => Math.max(mx, seg.endSec),
               0
             );
-            if (maxEnd > 0) {
+            const minStart = allSegments.reduce(
+              (mn, seg) => Math.min(mn, seg.startSec),
+              Number.POSITIVE_INFINITY
+            );
+            if (maxEnd > 0 && Number.isFinite(minStart)) {
+              // Couverture depuis le premier segment réel seulement :
+              // déclarer depuis 0 masquait un trou de début (cd2cfb1).
               coveredRangesRef.current = [
                 ...coveredRangesRef.current,
-                { start: 0, end: maxEnd },
+                { start: minStart, end: maxEnd },
               ];
             }
             // Ne pas retraduire ce qui est déjà couvert dans la cible
@@ -2007,7 +2044,18 @@ export function VideoWorkspaceModal({
         (mx, seg) => Math.max(mx, seg.endSec),
         0
       );
-      const chunksToGenerate = subsetMode
+      const startHoleNow =
+        allSegments.length > 0
+          ? startCoverageHoleSec(
+              allSegments,
+              startPos,
+              dubBufferTargetSec(
+                totalSec,
+                detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+              )
+            )
+          : 0;
+      let chunksToGenerate = subsetMode
         ? chunkOrder.filter((c) =>
             failedTranslateRanges.some(
               (r) => r.start < (c + 1) * chunkLen && r.end > c * chunkLen
@@ -2019,6 +2067,19 @@ export function VideoWorkspaceModal({
             // gratuit préservé, au lieu de tout régénérer ou d'abandonner.
             chunkOrder.filter((c) => (c + 1) * chunkLen > maxSegEndNow + 5)
           : chunkOrder;
+      // Trou de début : régénération CIBLÉE de la tranche de départ
+      // en premier, toujours. Cause cd2cfb1 : la logique ci-dessus ne
+      // régénérait que la queue (maxSegEnd) ou les plages de traduction
+      // en échec ; un cache avec segments plus loin mais rien au début
+      // excluait la tranche 0, le trou de 75 s n'était jamais réparé.
+      if (startHoleNow > 0 && !chunksToGenerate.includes(firstChunk)) {
+        chunksToGenerate = [firstChunk, ...chunksToGenerate];
+      } else if (startHoleNow > 0) {
+        chunksToGenerate = [
+          firstChunk,
+          ...chunksToGenerate.filter((c) => c !== firstChunk),
+        ];
+      }
       // Génération continue jusqu'à la fin RÉELLE de la vidéo : les
       // tranches en échec (quota transitoire…) sont retentées en
       // arrière-plan pendant la lecture, jamais abandonnées en silence
@@ -2108,8 +2169,25 @@ export function VideoWorkspaceModal({
           const chunkCoveredEnd = json.noSpeech
             ? end
             : chunkSegs.reduce((mx, seg) => Math.max(mx, seg.endSec), start);
-          if (chunkCoveredEnd > start) {
-            coveredRangesRef.current.push({ start, end: Math.min(end, chunkCoveredEnd) });
+          // Couverture depuis le premier segment RÉEL de la tranche,
+          // pas depuis son début : une tranche 0 dont le premier
+          // segment est à 75 s ne couvre pas 0-75 (Kevin cd2cfb1,
+          // c'est ce faux « couvert » qui laissait le tampon activer).
+          const chunkCoveredStart = json.noSpeech
+            ? start
+            : chunkSegs.reduce(
+                (mn, seg) => Math.min(mn, seg.startSec),
+                Number.POSITIVE_INFINITY
+              );
+          if (
+            chunkCoveredEnd > start &&
+            Number.isFinite(chunkCoveredStart) &&
+            chunkCoveredEnd > chunkCoveredStart
+          ) {
+            coveredRangesRef.current.push({
+              start: Math.max(start, chunkCoveredStart),
+              end: Math.min(end, chunkCoveredEnd),
+            });
           }
           if (json.noSpeech) {
             // Tranche sans parole (musique seule…) : on continue les
@@ -2252,6 +2330,25 @@ export function VideoWorkspaceModal({
       }
       if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage(lang));
       if (allSegments.length === 0) throw new Error(getDict(lang).dubErrorMsg);
+      // Trou de début persistant après régénération ciblée de la
+      // tranche de départ : ne jamais activer dans l'anglais seul
+      // (Kevin cd2cfb1). Message honnête + Réessayer, vidéo en pause
+      // à la position de lancement, cache conservé.
+      if (
+        !activated &&
+        chunksToGenerate.includes(firstChunk) &&
+        startCoverageHoleSec(
+          allSegments,
+          startPos,
+          dubBufferTargetSec(
+            totalSec,
+            detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+          )
+        ) > 0
+      ) {
+        startHoleFailed = true;
+        throw new Error(getDict(lang).dubStartCoverageMsg);
+      }
 
       const finalProfile: SpeakerProfile = detectedProfile ?? {
         primaryGender: "male",
@@ -2333,6 +2430,20 @@ export function VideoWorkspaceModal({
             applyDucking();
             setTimeout(() => applyDucking(), 250);
             setTimeout(() => applyDucking(), 1000);
+          } catch { /* ignore */ }
+        }
+      } else if (alive() && !activated && startHoleFailed) {
+        // Trou de début persistant : message honnête, vidéo EN PAUSE
+        // à la position de lancement (jamais relancée dans l'anglais
+        // seul), aucun retry automatique, Réessayer manuel visible.
+        dubRunRef.current += 1;
+        showDubError(getDict(lang).dubStartCoverageMsg, lang);
+        dubModeRef.current = false;
+        keepUserVolumeLevel();
+        if (!closedRef.current) {
+          try {
+            ytPlayerRef.current?.seekTo(startPos, true);
+            ytPlayerRef.current?.pauseVideo();
           } catch { /* ignore */ }
         }
       } else if (alive() && !activated) {
