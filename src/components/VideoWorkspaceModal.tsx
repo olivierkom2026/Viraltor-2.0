@@ -706,7 +706,7 @@ export function VideoWorkspaceModal({
     if (!seg) return Promise.resolve(null);
     const voiceVariant = voiceVariantForSegment(seg, profile?.speakers);
     const key = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), voiceVariant);
-    const cached = audioCacheRef.current.get(key);
+    const cached = cachedAudioUrlForSegment(seg, lang, profile?.speakers);
     if (cached) return Promise.resolve(cached);
 
     const existingPromise = inflightAudioRef.current.get(key);
@@ -760,6 +760,42 @@ export function VideoWorkspaceModal({
   function segmentAudioCacheKey(seg: DubSegment): string {
     const variant = voiceVariantForSegment(seg, speakerProfile?.speakers);
     return dubAudioCacheKey(video.videoId, dubLang, segmentKey(seg), variant);
+  }
+
+  // Audio déjà généré pour CE segment, quelle que soit la variante de
+  // voix au moment de la génération : le registre d'intervenants grandit
+  // au fil des tranches, la variante calculée peut changer, et un
+  // segment pourtant prêt devenait invisible pour l'activation et la
+  // lecture (démarrage retardé, régénération inutile). Même segment =
+  // même audio entendu et exporté (export exact préservé).
+  function cachedAudioUrlForSegment(
+    seg: DubSegment,
+    lang: string,
+    speakers: DubSpeaker[] | undefined
+  ): string | undefined {
+    const exact = audioCacheRef.current.get(
+      dubAudioCacheKey(video.videoId, lang, segmentKey(seg), voiceVariantForSegment(seg, speakers))
+    );
+    if (exact) return exact;
+    const prefix = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), "");
+    for (const [k, url] of audioCacheRef.current) {
+      if (k.startsWith(prefix)) return url;
+    }
+    return undefined;
+  }
+  function hasCachedAudioForSegment(
+    seg: DubSegment,
+    lang: string,
+    speakers: DubSpeaker[] | undefined
+  ): boolean {
+    return cachedAudioUrlForSegment(seg, lang, speakers) !== undefined;
+  }
+  function hasFailedAudioForSegment(seg: DubSegment, lang: string): boolean {
+    const prefix = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), "");
+    for (const k of failedAudioRef.current) {
+      if (k.startsWith(prefix)) return true;
+    }
+    return false;
   }
 
   // Boucle de synchronisation HAUTE PRÉCISION (100 ms) :
@@ -838,11 +874,11 @@ export function VideoWorkspaceModal({
           if (
             coveredToNext &&
             (!nextSeg ||
-              audioCacheRef.current.has(segmentAudioCacheKey(nextSeg)) ||
+              hasCachedAudioForSegment(nextSeg, dubLang, speakerProfile?.speakers) ||
               // Audio définitivement en échec : reprendre et sauter la
               // réplique plutôt que rester en pause de recalage pour
               // toujours (qualité d'abord, mais jamais de blocage).
-              failedAudioRef.current.has(segmentAudioCacheKey(nextSeg)))
+              hasFailedAudioForSegment(nextSeg, dubLang))
           ) {
             bufferingRef.current = false;
             setDubPreparingMore(false);
@@ -934,8 +970,8 @@ export function VideoWorkspaceModal({
         const upcoming = dubSegments[upcomingIdx];
         if (
           upcoming.startSec <= curTime + 4 &&
-          !audioCacheRef.current.has(segmentAudioCacheKey(upcoming)) &&
-          !failedAudioRef.current.has(segmentAudioCacheKey(upcoming))
+          !hasCachedAudioForSegment(upcoming, dubLang, speakerProfile?.speakers) &&
+          !hasFailedAudioForSegment(upcoming, dubLang)
         ) {
           bufferingRef.current = true;
           setDubPreparingMore(true);
@@ -1249,12 +1285,9 @@ export function VideoWorkspaceModal({
     };
     // Compteur initialisé depuis le cache audio : une bascule de langue
     // ne repart jamais de zéro visiblement.
-    let readyCount = allSegments.filter((seg) => {
-      const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
-      return audioCacheRef.current.has(
-        dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant)
-      );
-    }).length;
+    let readyCount = allSegments.filter((seg) =>
+      hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers)
+    ).length;
     let okAudioCount = readyCount;
     const enqueued = new Set<string>();
     const queue: string[] = [];
@@ -1277,11 +1310,9 @@ export function VideoWorkspaceModal({
         const bufferSegs = allSegments.slice(firstIdx, firstIdx + 2);
         // Échecs TTS jamais comptés comme prêts (audit 28/12 : 95 %
         // affiché alors que l'activation refusait encore de démarrer).
-        const bufferReady = bufferSegs.filter((seg) => {
-          const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
-          const key = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant);
-          return audioCacheRef.current.has(key);
-        }).length;
+        const bufferReady = bufferSegs.filter((seg) =>
+          hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers)
+        ).length;
         // Jamais de faux 95 % figé (retest : 95 % > 5 min alors que
         // l'activation refusait) : avant démarrage, le pourcentage
         // reflète le tampon réel plafonné à 90 %, ou la couverture de
@@ -1359,15 +1390,12 @@ export function VideoWorkspaceModal({
       if (activated || !alive() || quotaTerminal) return;
       const firstIdx = allSegments.findIndex((seg) => seg.endSec > startPos);
       if (firstIdx === -1) return;
-      const audioKey = (i: number) => {
-        const seg = allSegments[i];
-        const variant = voiceVariantForSegment(seg, detectedProfile?.speakers);
-        return dubAudioCacheKey(video.videoId, lang, segmentKey(seg), variant);
-      };
       const isReady = (i: number) =>
-        Boolean(allSegments[i]) && audioCacheRef.current.has(audioKey(i));
+        Boolean(allSegments[i]) &&
+        hasCachedAudioForSegment(allSegments[i], lang, detectedProfile?.speakers);
       const isSettled = (i: number) =>
-        isReady(i) || (Boolean(allSegments[i]) && failedAudioRef.current.has(audioKey(i)));
+        isReady(i) ||
+        (Boolean(allSegments[i]) && hasFailedAudioForSegment(allSegments[i], lang));
       // Premier segment réellement prêt (un échec TTS ne bloque jamais),
       // tampon suffisant = 2 segments réglés ou ~10 s de couverture.
       let firstReadyIdx = -1;
@@ -1499,8 +1527,10 @@ export function VideoWorkspaceModal({
         // Priorité dynamique : les segments proches de la position
         // courante du lecteur passent devant (pas ceux déjà dépassés).
         try {
-          const nowPos = ytPlayerRef.current?.getCurrentTime() ?? startPos;
-          if (nowPos > startPos + 20 && queue.length > 1) {
+          const nowPos = activated
+            ? ytPlayerRef.current?.getCurrentTime() ?? startPos
+            : startPos;
+          if (queue.length > 1) {
             const startOf = (k: string) =>
               allSegments.find((seg) => segmentKey(seg) === k)?.startSec ?? Number.POSITIVE_INFINITY;
             queue.sort((a, b) => {
@@ -1534,9 +1564,10 @@ export function VideoWorkspaceModal({
           tone: "warm and natural",
           pace: "normal" as const,
         };
-        const variant = voiceVariantForSegment(allSegments[i], profile.speakers);
-        const wasCached = audioCacheRef.current.has(
-          dubAudioCacheKey(video.videoId, lang, segmentKey(allSegments[i]), variant)
+        const wasCached = hasCachedAudioForSegment(
+          allSegments[i],
+          lang,
+          profile.speakers
         );
         const url = await getSegmentAudioUrl(i, allSegments, profile, lang);
         if (noteQuotaTerminal()) {
@@ -1549,6 +1580,10 @@ export function VideoWorkspaceModal({
         // Un segment déjà en cache était déjà compté dans readyCount
         // initial : ne jamais le compter deux fois (100 % prématuré).
         if (url && !wasCached) readyCount += 1;
+        // Démarrage dès la première réplique prête, AVANT la mesure de
+        // durée (calibration) : elle ne doit jamais retarder la lecture.
+        updateProgress();
+        maybeActivate();
         if (url && !wasCached) {
           okAudioCount += 1;
           const realDur = await measureAudioDuration(url);
@@ -2391,7 +2426,7 @@ export function VideoWorkspaceModal({
       );
       const urls = new Map<number, string>();
       segments.forEach((seg, i) => {
-        const cached = audioCacheRef.current.get(segmentAudioCacheKey(seg));
+        const cached = cachedAudioUrlForSegment(seg, dubLang, speakerProfile?.speakers);
         if (cached) urls.set(i, cached);
       });
 
