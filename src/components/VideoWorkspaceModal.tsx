@@ -131,7 +131,6 @@ type YTPlayerInstance = {
   setVolume?: (volume: number) => void;
   getVolume?: () => number;
   unloadModule?: (module: string) => void;
-  loadModule?: (module: string) => void;
   // Méthodes non documentées, exposées par certains lecteurs seulement :
   // sonde prudente du doublage automatique YouTube (voir yt-autodub.ts).
   getAvailableAudioTracks?: () => Array<{ languageCode?: string; id?: string }>;
@@ -439,37 +438,17 @@ export function VideoWorkspaceModal({
    * Détecté/probable -> original coupé pendant le doublage Viraltor
    * uniquement ; curseur conservé et restauré dès l'arrêt/la bascule.
    */
-  async function probeYtAutoDub(lang: string) {
+  function probeYtAutoDub(lang: string) {
     ytAutoDubOverrideRef.current = false;
     let detected = false;
-    const player = ytPlayerRef.current;
-    // Cause structurelle de l'échec de détection (audit 28/12) : le
-    // lecteur décharge le module captions à l'ouverture (onReady), donc
-    // getOption("captions", "tracklist") lisait une liste vide et aucun
-    // signal ne pouvait se déclencher, même sur une vidéo réellement
-    // doublée automatiquement par YouTube. Pendant la sonde UNIQUEMENT,
-    // on recharge temporairement le module, on lit la liste des pistes
-    // et la piste courante, puis on le redécharge pour restaurer
-    // exactement l'état des sous-titres actuel (sous-titres Viraltor).
-    let captionsLoadedForProbe = false;
     try {
+      const player = ytPlayerRef.current;
       const audioTrackLangs: string[] = [];
       for (const tr of player?.getAvailableAudioTracks?.() ?? []) {
         if (tr?.languageCode) audioTrackLangs.push(tr.languageCode);
       }
       const current = player?.getAudioTrack?.();
       if (current?.languageCode) audioTrackLangs.push(current.languageCode);
-      if (player?.loadModule) {
-        try {
-          player.loadModule("captions");
-          captionsLoadedForProbe = true;
-          // Laisser au module le temps de s'initialiser avant lecture ;
-          // la vidéo est en pause de préparation pendant ce temps.
-          await new Promise((r) => setTimeout(r, 600));
-        } catch {
-          captionsLoadedForProbe = false;
-        }
-      }
       const captionTrackLangs: string[] = [];
       const tracklist = player?.getOption?.("captions", "tracklist");
       if (Array.isArray(tracklist)) {
@@ -477,31 +456,16 @@ export function VideoWorkspaceModal({
           if (tr?.languageCode) captionTrackLangs.push(tr.languageCode);
         }
       }
-      const currentTrack = player?.getOption?.("captions", "track") as
-        | { languageCode?: string }
-        | null
-        | undefined;
       detected = assessYtAutoDub({
         targetLang: lang,
         originalLang: video.originalLang,
         audioTrackLangs,
         captionTrackLangs,
-        currentCaptionLang: currentTrack?.languageCode ?? null,
         playerTitle: player?.getVideoData?.()?.title ?? null,
         originalTitle: video.originalTitle,
       }).detected;
     } catch {
       detected = false;
-    } finally {
-      // Restaurer l'état des sous-titres d'avant la sonde, dans tous
-      // les cas : la sonde ne change jamais l'affichage durable.
-      if (captionsLoadedForProbe) {
-        try {
-          player?.unloadModule?.("captions");
-        } catch {
-          // ignore
-        }
-      }
     }
     ytAutoDubMutedRef.current = detected;
     setYtAutoDubMuted(detected);
