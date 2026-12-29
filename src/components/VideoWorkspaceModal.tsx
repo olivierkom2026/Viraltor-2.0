@@ -332,6 +332,10 @@ export function VideoWorkspaceModal({
   // Plages de script réellement générées (recalage si la lecture les dépasse)
   const coveredRangesRef = useRef<{ start: number; end: number }[]>([]);
   const dubScriptDoneRef = useRef(false);
+  // Position exacte du lancement doublage (ex. 1:03) : un échec relance
+  // la vidéo originale, donc Réessayer doit revenir à cette position au
+  // lieu de repartir de là où la lecture a dérivé entre-temps.
+  const dubStartPosRef = useRef<number | null>(null);
   const lastCaptionRef = useRef("");
   // Répliques déjà prononcées (empreinte + timecode) : garde anti-rejeu
   // à la lecture, indépendante des clés de segment.
@@ -1136,7 +1140,7 @@ export function VideoWorkspaceModal({
    * activation, un retry automatique silencieux est tenté une fois avant
    * d'afficher l'erreur (test live : 1er clic en échec, 2e réussi).
    */
-  async function startDubbing(lang: string, attempt: number) {
+  async function startDubbing(lang: string, attempt: number, resumePos?: number) {
     const runId = ++dubRunRef.current;
     const alive = () => !dubAbortRef.current && dubRunRef.current === runId;
     dubAbortRef.current = false;
@@ -1159,7 +1163,11 @@ export function VideoWorkspaceModal({
       if (prevVolumeRef.current === null) {
         prevVolumeRef.current = ytPlayerRef.current?.getVolume?.() ?? 100;
       }
-      startPos = ytPlayerRef.current?.getCurrentTime() ?? 0;
+      startPos = resumePos ?? ytPlayerRef.current?.getCurrentTime() ?? 0;
+      dubStartPosRef.current = startPos;
+      if (resumePos !== undefined) {
+        try { ytPlayerRef.current?.seekTo(resumePos, true); } catch { /* ignore */ }
+      }
       // Niveau du curseur appliqué AVANT pause et sonde : la sonde
       // dure jusqu'à ~2,5 s et loadModule peut réveiller le lecteur ;
       // l'original ne doit jamais être audible à pleine voix pendant
@@ -1245,7 +1253,10 @@ export function VideoWorkspaceModal({
       : cachedMaxEnd > 0
         ? [{ start: 0, end: cachedMaxEnd }]
         : [];
-    let noSpeechChunks = 0;
+    // Tranches ayant EXPLICITEMENT confirmé noSpeech (serveur strict
+    // ae5ee8d). Un compteur seul ne suffit pas : le message « Aucune
+    // parole » exige TOUTES les tranches de la vidéo confirmées.
+    const noSpeechChunkSet = new Set<number>();
     let activated = false;
     // État quota TERMINAL (retest 28/12 : préparation figée à 0 %
     // indéfiniment, aucun Réessayer) : dès qu'un quota est signalé,
@@ -1915,7 +1926,7 @@ export function VideoWorkspaceModal({
           if (json.noSpeech) {
             // Tranche sans parole (musique seule…) : on continue les
             // autres tranches, sans faux badge ni faux doublage.
-            noSpeechChunks += 1;
+            noSpeechChunkSet.add(c);
             continue;
           }
           if (json.speakerProfile) {
@@ -1986,19 +1997,45 @@ export function VideoWorkspaceModal({
       // fin de la vidéo sont couvertes. Sinon : statut honnête, cache
       // non marqué complet, pause de recalage annoncée à l'approche du
       // trou plutôt qu'un vide silencieux définitif.
+      // Couverture RÉELLE fusionnée : les rounds de retry repoussent
+      // les mêmes plages, une somme brute gonflait la couverture et
+      // pouvait déclarer « terminé » une vidéo à peine analysée.
+      const mergedCovered = [...coveredRangesRef.current]
+        .map((r) => ({
+          start: Math.max(0, Math.min(r.start, totalSec)),
+          end: Math.max(0, Math.min(r.end, totalSec)),
+        }))
+        .filter((r) => r.end > r.start)
+        .sort((a, b) => a.start - b.start)
+        .reduce<{ start: number; end: number }[]>((acc, r) => {
+          const last = acc[acc.length - 1];
+          if (last && r.start <= last.end) last.end = Math.max(last.end, r.end);
+          else acc.push({ ...r });
+          return acc;
+        }, []);
+      const coveredSec = mergedCovered.reduce(
+        (acc, r) => acc + (r.end - r.start),
+        0
+      );
       if (!scriptDone) {
-        const coveredSec = coveredRangesRef.current.reduce(
-          (acc, r) => acc + Math.max(0, Math.min(r.end, totalSec) - r.start),
-          0
-        );
+        // Plus de raccourci « aucun segment = terminé » : c'est lui qui
+        // transformait une seule tranche noSpeech (Kevin, départ 1:03,
+        // tranche 2/5) en verdict sur toute la vidéo.
         scriptDone =
           failedChunks === 0 &&
-          (subsetMode || coveredSec >= totalSec - 1 || allSegments.length === 0);
+          (subsetMode || coveredSec >= totalSec - 1);
       }
       dubScriptDoneRef.current = scriptDone;
       if (scriptDone) activityLabel = "";
       if (!alive()) return;
-      if (allSegments.length === 0 && noSpeechChunks > 0 && failedChunks === 0) {
+      if (
+        allSegments.length === 0 &&
+        noSpeechChunkSet.size === totalChunks &&
+        failedChunks === 0 &&
+        coveredSec >= totalSec - 1 &&
+        !quotaTerminal &&
+        !lastDubFailureRef.current
+      ) {
         // Aucune parole dans toute la vidéo : message honnête, pas de
         // doublage fantôme, volume d'origine restauré, pas de retry.
         setDubSegments([]);
@@ -2109,7 +2146,7 @@ export function VideoWorkspaceModal({
           // Purger les échecs TTS mémorisés pour repartir proprement
           failedAudioRef.current.clear();
           // Retry automatique silencieux, une fois, avant l'erreur.
-          await startDubbing(lang, 1);
+          await startDubbing(lang, 1, startPos);
           return;
         }
         if (allSegments.length > 0 && !switchFallbackRef.current) {
@@ -3043,7 +3080,13 @@ export function VideoWorkspaceModal({
                       {!dubLoading && (
                         <button
                           type="button"
-                          onClick={() => void startDubbing(dubLang, 0)}
+                          onClick={() =>
+                            void startDubbing(
+                              dubLang,
+                              0,
+                              dubStartPosRef.current ?? undefined
+                            )
+                          }
                           className="shrink-0 rounded-lg border border-red-300 px-2 py-1 text-[11px] font-bold text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950"
                         >
                           {getDict(dubErrorLang ?? dubLang).dubRetryBtn}
