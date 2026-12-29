@@ -1253,8 +1253,28 @@ export function VideoWorkspaceModal({
     // sortie de l'overlay avec message honnête + Réessayer, cache
     // segments/audio conservé pour une relance économe.
     let quotaTerminal = false;
+    let quotaNoticeShown = false;
+    // Quota PENDANT la lecture (retest Kevin 29/12 : pourcentage
+    // arrière-plan disparu d'un coup, voix FR arrêtée, aucun message) :
+    // ne jamais masquer l'indicateur ni disparaître en silence.
+    // Préparation arrêtée proprement, lecture des segments déjà prêts
+    // (cache) conservée, message honnête localisé dans la langue de
+    // doublage + Réessayer visible même doublage actif. Mécanique
+    // commune à toutes les langues.
+    const showQuotaStoppedDuringPlayback = () => {
+      if (!activated) return;
+      const msg = getDict(lang).dubQuotaStoppedMsg;
+      setDubPreparingMore(true);
+      setDubStatusText(msg);
+      if (!quotaNoticeShown) {
+        quotaNoticeShown = true;
+        failedAudioRef.current.clear();
+        showDubError(msg, lang);
+      }
+    };
     const noteQuotaTerminal = () => {
       if (lastDubFailureRef.current === "quota") quotaTerminal = true;
+      if (quotaTerminal) showQuotaStoppedDuringPlayback();
       return quotaTerminal;
     };
     // Compteur initialisé depuis le cache audio : une bascule de langue
@@ -1514,8 +1534,8 @@ export function VideoWorkspaceModal({
         const url = await getSegmentAudioUrl(i, allSegments, profile, lang);
         if (noteQuotaTerminal()) {
           // Quota pendant la lecture : préparation arrière-plan
-          // arrêtée proprement, lecture en cache conservée.
-          if (activated) setDubPreparingMore(false);
+          // arrêtée, lecture en cache conservée, état quota affiché
+          // (showQuotaStoppedDuringPlayback via noteQuotaTerminal).
           return;
         }
         if (!alive()) return;
@@ -1993,7 +2013,7 @@ export function VideoWorkspaceModal({
         // régénérera les trous au lieu de servir un script tronqué.
         complete: scriptDone,
       });
-      if (!scriptDone) {
+      if (!scriptDone && !quotaTerminal) {
         setDubPreparingMore(true);
         setDubStatusText(
           `${t.dubPreparingTitle} (${lang.toUpperCase()}) · arrière-plan`
@@ -2021,7 +2041,11 @@ export function VideoWorkspaceModal({
         // et audio est conservé pour une relance économe en quota.
         throw new Error(dubFailureMessage(lang));
       }
-      setDubPreparingMore(!scriptDone);
+      if (quotaTerminal) {
+        showQuotaStoppedDuringPlayback();
+      } else {
+        setDubPreparingMore(!scriptDone);
+      }
       switchFallbackRef.current = null;
     } catch (e) {
       if (alive() && !activated && noteQuotaTerminal()) {
@@ -2990,7 +3014,7 @@ export function VideoWorkspaceModal({
                   {dubError && (
                     <div className="mt-2 flex items-center gap-2">
                       <p className="text-[11px] font-medium text-red-500">{dubError}</p>
-                      {!dubActive && !dubLoading && (
+                      {!dubLoading && (
                         <button
                           type="button"
                           onClick={() => void startDubbing(dubLang, 0)}

@@ -112,6 +112,7 @@ export type ViraltorDict = {
   dubErrorMsg: string;
   dubNoSpeechMsg: string;
   dubQuotaMsg: string;
+  dubQuotaStoppedMsg: string;
   dubNetworkMsg: string;
   dubRetryBtn: string;
   dubSwitchKeptMsg: string;
@@ -263,6 +264,7 @@ const FR: ViraltorDict = {
   dubErrorMsg: "Impossible de préparer le doublage sur cette vidéo pour le moment. Réessaie.",
   dubNoSpeechMsg: "Aucune parole détectée dans cette vidéo : il n'y a rien à doubler.",
   dubQuotaMsg: "Crédits gratuits de l'API épuisés pour le moment : le doublage ne peut pas continuer. Réessaie plus tard.",
+  dubQuotaStoppedMsg: "Préparation arrêtée : crédits gratuits de l'API épuisés. La lecture des segments déjà prêts continue ; réessaie plus tard pour préparer la suite.",
   dubNetworkMsg: "Problème de réseau pendant la préparation du doublage. Vérifie ta connexion puis réessaie.",
   dubRetryBtn: "Réessayer",
   dubSwitchKeptMsg: "Bascule vers {to} impossible pour le moment : doublage {from} conservé.",
@@ -423,6 +425,7 @@ const EN: ViraltorDict = {
   dubErrorMsg: "Unable to prepare dubbing for this video right now. Please try again.",
   dubNoSpeechMsg: "No speech detected in this video: there is nothing to dub.",
   dubQuotaMsg: "Free API credits are exhausted for now: dubbing cannot continue. Please try again later.",
+  dubQuotaStoppedMsg: "Preparation stopped: free API credits are exhausted. Playback of already prepared segments continues; try again later to prepare the rest.",
   dubNetworkMsg: "Network problem while preparing dubbing. Check your connection and try again.",
   dubRetryBtn: "Retry",
   dubSwitchKeptMsg: "Switch to {to} unavailable right now: keeping {from} dubbing.",
@@ -583,6 +586,7 @@ const ES: ViraltorDict = {
   dubErrorMsg: "No se pudo preparar el doblaje de este video ahora. Inténtalo de nuevo.",
   dubNoSpeechMsg: "No se detectó ninguna voz en este video: no hay nada que doblar.",
   dubQuotaMsg: "Créditos gratuitos de la API agotados por ahora: el doblaje no puede continuar. Inténtalo más tarde.",
+  dubQuotaStoppedMsg: "Preparación detenida: créditos gratuitos de la API agotados. La reproducción de los segmentos ya preparados continúa; inténtalo más tarde para preparar el resto.",
   dubNetworkMsg: "Problema de red al preparar el doblaje. Revisa tu conexión e inténtalo de nuevo.",
   dubRetryBtn: "Reintentar",
   dubSwitchKeptMsg: "Cambio a {to} no disponible ahora: se mantiene el doblaje {from}.",
@@ -743,6 +747,7 @@ const PT: ViraltorDict = {
   dubErrorMsg: "Não foi possível preparar a dublagem deste vídeo agora. Tente novamente.",
   dubNoSpeechMsg: "Nenhuma fala detectada neste vídeo: não há nada para dublar.",
   dubQuotaMsg: "Créditos gratuitos da API esgotados por agora: a dublagem não pode continuar. Tente mais tarde.",
+  dubQuotaStoppedMsg: "Preparação interrompida: créditos gratuitos da API esgotados. A reprodução dos segmentos já preparados continua; tente mais tarde para preparar o restante.",
   dubNetworkMsg: "Problema de rede ao preparar a dublagem. Verifique sua conexão e tente novamente.",
   dubRetryBtn: "Tentar novamente",
   dubSwitchKeptMsg: "Mudança para {to} indisponível agora: mantendo a dublagem {from}.",
@@ -903,6 +908,7 @@ const DE: ViraltorDict = {
   dubErrorMsg: "Synchronisation für dieses Video derzeit nicht möglich. Bitte erneut versuchen.",
   dubNoSpeechMsg: "Keine Sprache in diesem Video erkannt: Es gibt nichts zu synchronisieren.",
   dubQuotaMsg: "Kostenlose API-Credits sind derzeit erschöpft: Die Synchronisation kann nicht fortgesetzt werden. Bitte später erneut versuchen.",
+  dubQuotaStoppedMsg: "Vorbereitung gestoppt: kostenlose API-Credits sind erschöpft. Bereits vorbereitete Segmente werden weiter abgespielt; bitte später erneut versuchen, um den Rest vorzubereiten.",
   dubNetworkMsg: "Netzwerkproblem bei der Vorbereitung der Synchronisation. Verbindung prüfen und erneut versuchen.",
   dubRetryBtn: "Erneut versuchen",
   dubSwitchKeptMsg: "Wechsel zu {to} derzeit nicht möglich: {from}-Synchronisation bleibt erhalten.",
@@ -1063,6 +1069,7 @@ const IT: ViraltorDict = {
   dubErrorMsg: "Impossibile preparare il doppiaggio per questo video ora. Riprova.",
   dubNoSpeechMsg: "Nessun parlato rilevato in questo video: non c'è nulla da doppiare.",
   dubQuotaMsg: "Crediti gratuiti dell'API esauriti per ora: il doppiaggio non può continuare. Riprova più tardi.",
+  dubQuotaStoppedMsg: "Preparazione interrotta: crediti gratuiti dell'API esauriti. La riproduzione dei segmenti già pronti continua; riprova più tardi per preparare il resto.",
   dubNetworkMsg: "Problema di rete durante la preparazione del doppiaggio. Controlla la connessione e riprova.",
   dubRetryBtn: "Riprova",
   dubSwitchKeptMsg: "Passaggio a {to} non disponibile ora: doppiaggio {from} mantenuto.",
@@ -1223,6 +1230,7 @@ const AR: ViraltorDict = {
   dubErrorMsg: "تعذر تحضير الدبلجة لهذا الفيديو حالياً. يرجى المحاولة مرة أخرى.",
   dubNoSpeechMsg: "لم يتم اكتشاف أي كلام في هذا الفيديو: لا يوجد ما تتم دبلجته.",
   dubQuotaMsg: "نفدت أرصدة API المجانية حالياً: لا يمكن متابعة الدبلجة. حاول مرة أخرى لاحقاً.",
+  dubQuotaStoppedMsg: "توقفت عملية التحضير: نفدت أرصدة API المجانية. يستمر تشغيل المقاطع الجاهزة؛ حاول مرة أخرى لاحقاً لتحضير الباقي.",
   dubNetworkMsg: "مشكلة في الشبكة أثناء تحضير الدبلجة. تحقق من اتصالك وحاول مرة أخرى.",
   dubRetryBtn: "إعادة المحاولة",
   dubSwitchKeptMsg: "التبديل إلى {to} غير متاح حالياً: يتم الاحتفاظ بدبلجة {from}.",
@@ -1383,6 +1391,7 @@ const HI: ViraltorDict = {
   dubErrorMsg: "अभी इस वीडियो के लिए डबिंग तैयार नहीं हो सकी। पुनः प्रयास करें।",
   dubNoSpeechMsg: "इस वीडियो में कोई आवाज़ नहीं मिली: डब करने के लिए कुछ नहीं है।",
   dubQuotaMsg: "मुफ़्त API क्रेडिट अभी समाप्त हो गए हैं: डबिंग जारी नहीं रह सकती। बाद में फिर प्रयास करें।",
+  dubQuotaStoppedMsg: "तैयारी रुक गई: मुफ़्त API क्रेडिट समाप्त हो गए हैं। पहले से तैयार खंडों का प्लेबैक जारी है; बाकी तैयार करने के लिए बाद में फिर प्रयास करें।",
   dubNetworkMsg: "डबिंग तैयार करते समय नेटवर्क समस्या। अपना कनेक्शन जांचें और फिर प्रयास करें।",
   dubRetryBtn: "फिर प्रयास करें",
   dubSwitchKeptMsg: "{to} पर स्विच अभी उपलब्ध नहीं है: {from} डबिंग बनाए रखी गई है।",
@@ -1543,6 +1552,7 @@ const ZH: ViraltorDict = {
   dubErrorMsg: "暂时无法为此视频准备配音，请稍后重试。",
   dubNoSpeechMsg: "此视频中未检测到说话声：没有需要配音的内容。",
   dubQuotaMsg: "免费 API 额度暂时已用完：配音无法继续。请稍后再试。",
+  dubQuotaStoppedMsg: "准备已停止：免费 API 额度已用完。已准备片段的播放继续；请稍后再试以准备其余部分。",
   dubNetworkMsg: "准备配音时出现网络问题。请检查连接后重试。",
   dubRetryBtn: "重试",
   dubSwitchKeptMsg: "暂时无法切换到 {to}：保留 {from} 配音。",
@@ -1703,6 +1713,7 @@ const JA: ViraltorDict = {
   dubErrorMsg: "現在この動画の吹き替えを準備できません。もう一度お試しください。",
   dubNoSpeechMsg: "この動画では音声が検出されませんでした。吹き替えする内容がありません。",
   dubQuotaMsg: "無料APIクレジットが現在不足しています：吹き替えを続けられません。後でもう一度お試しください。",
+  dubQuotaStoppedMsg: "準備が停止しました：無料APIクレジットが不足しています。準備済みセグメントの再生は続きます。残りは後でもう一度お試しください。",
   dubNetworkMsg: "吹き替え準備中にネットワークの問題が発生しました。接続を確認して再試行してください。",
   dubRetryBtn: "再試行",
   dubSwitchKeptMsg: "現在 {to} への切り替えはできません：{from} の吹き替えを維持します。",
@@ -1863,6 +1874,7 @@ const KO: ViraltorDict = {
   dubErrorMsg: "현재 이 영상의 더빙을 준비할 수 없습니다. 다시 시도해 주세요.",
   dubNoSpeechMsg: "이 영상에서는 음성이 감지되지 않았습니다. 더빙할 내용이 없습니다.",
   dubQuotaMsg: "무료 API 크레딧이 현재 소진되었습니다: 더빙을 계속할 수 없습니다. 나중에 다시 시도하세요.",
+  dubQuotaStoppedMsg: "준비가 중단되었습니다: 무료 API 크레딧이 소진되었습니다. 이미 준비된 세그먼트 재생은 계속됩니다. 나머지는 나중에 다시 시도하세요.",
   dubNetworkMsg: "더빙 준비 중 네트워크 문제가 발생했습니다. 연결을 확인하고 다시 시도하세요.",
   dubRetryBtn: "다시 시도",
   dubSwitchKeptMsg: "지금 {to}(으)로 전환할 수 없습니다: {from} 더빙을 유지합니다.",
@@ -2023,6 +2035,7 @@ const TR: ViraltorDict = {
   dubErrorMsg: "Şu anda bu video için dublaj hazırlanamadı. Tekrar deneyin.",
   dubNoSpeechMsg: "Bu videoda konuşma algılanmadı: dublaj yapılacak bir şey yok.",
   dubQuotaMsg: "Ücretsiz API kredileri şu anda tükendi: dublaj devam edemiyor. Lütfen daha sonra tekrar deneyin.",
+  dubQuotaStoppedMsg: "Hazırlık durduruldu: ücretsiz API kredileri tükendi. Hazır segmentlerin oynatılması sürüyor; kalanı hazırlamak için daha sonra tekrar deneyin.",
   dubNetworkMsg: "Dublaj hazırlanırken ağ sorunu oluştu. Bağlantınızı kontrol edip tekrar deneyin.",
   dubRetryBtn: "Tekrar dene",
   dubSwitchKeptMsg: "{to} diline geçiş şu anda kullanılamıyor: {from} dublajı korunuyor.",
