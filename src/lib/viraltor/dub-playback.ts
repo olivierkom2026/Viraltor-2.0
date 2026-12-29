@@ -225,6 +225,25 @@ export function canPlaySegment(
   return true;
 }
 
+/**
+ * Tampon d'avance qualité avant démarrage (principe Olivier 29/12 :
+ * qualité > flexibilité). La vidéo ne démarre que lorsque l'audio
+ * doublé couvre ce tampon devant la position de lancement ; la
+ * génération continue ensuite devant la lecture, et si l'avance se
+ * perd, pause de chargement annoncée plutôt que l'original seul.
+ * Tampon selon difficulté : durée totale et nombre d'intervenants.
+ */
+export function dubBufferTargetSec(
+  totalSec: number,
+  speakerCount: number
+): number {
+  let target = 20;
+  if (totalSec > 300) target += 5;
+  if (totalSec > 900) target += 5;
+  if (speakerCount > 1) target += 5;
+  if (speakerCount > 3) target += 5;
+  return Math.min(40, target);
+}
 
 /**
  * Priorité de génération TTS : les segments proches de la position de
