@@ -193,13 +193,12 @@ export function cleanCachedDubSegments<T extends PlaybackSegment>(
   const kept: T[] = [];
   const spoken: SpokenEntry[] = [];
   for (const seg of cleaned) {
-    if (isRepeatedSpokenText(seg.text, spoken, seg.startSec, 30, seg.speakerId)) continue;
+    if (isRepeatedSpokenText(seg.text, spoken, seg.startSec)) continue;
     kept.push(seg);
     spoken.push({
       fp: textFingerprint(seg.text),
       sentences: sentenceFingerprints(seg.text),
       startSec: seg.startSec,
-      speakerId: seg.speakerId,
     });
   }
   return kept;

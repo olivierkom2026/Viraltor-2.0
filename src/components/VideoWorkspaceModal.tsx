@@ -1015,9 +1015,7 @@ export function VideoWorkspaceModal({
       const alreadySpoken = isRepeatedSpokenText(
         seg.text,
         spokenRef.current,
-        seg.startSec,
-        30,
-        seg.speakerId
+        seg.startSec
       );
       if (alreadySpoken || isGenericDubText(seg.text)) {
         playedSegsRef.current.add(playedSegmentKey(seg));
@@ -1061,7 +1059,7 @@ export function VideoWorkspaceModal({
           // Une seule voix à la fois : couper toute voix précédente.
           liveAudioRef.current.forEach(killAudio);
           liveAudioRef.current.clear();
-          spokenRef.current.push({ fp, sentences: sentenceFingerprints(seg.text), startSec: seg.startSec, speakerId: seg.speakerId });
+          spokenRef.current.push({ fp, sentences: sentenceFingerprints(seg.text), startSec: seg.startSec });
           const audio = new Audio(audioUrl);
           audio.volume = dubVolumeRef.current / 100;
           const preCalibrated = calibratedRateRef.current.get(dubAudioCacheKey(video.videoId, dubLang, segmentKey(seg), "rate"));
