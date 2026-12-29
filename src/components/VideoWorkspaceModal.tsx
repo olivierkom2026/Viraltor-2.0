@@ -40,6 +40,7 @@ import {
 } from "@/lib/viraltor/voice-text";
 import {
   canPlaySegment,
+  dubBufferTargetSec,
   cleanCachedDubSegments,
   dubAudioCacheKey,
   dubLangFromCacheKey,
@@ -291,6 +292,9 @@ export function VideoWorkspaceModal({
   // Segments déjà lus, par identité stable (jamais rejoués) + curseur monotone
   const playedSegsRef = useRef<Set<string>>(new Set());
   const lastPlayedStartRef = useRef<number>(Number.NEGATIVE_INFINITY);
+  // Fin de l'intervalle déjà prononcé : curseur monotone en intervalle,
+  // un passage décalé/réattribué par une renormalisation n'est jamais rejoué.
+  const lastPlayedEndRef = useRef<number>(Number.NEGATIVE_INFINITY);
   const isSwitchingSegRef = useRef<boolean>(false);
   const lastTimeRef = useRef<number>(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
@@ -594,6 +598,7 @@ export function VideoWorkspaceModal({
           if (seg.endSec > sec) playedSegsRef.current.delete(playedSegmentKey(seg));
         }
         lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
+        lastPlayedEndRef.current = Number.NEGATIVE_INFINITY;
         spokenRef.current = spokenRef.current.filter((x) => x.startSec < sec);
         lastTimeRef.current = sec;
         if (audioElRef.current) {
@@ -637,6 +642,7 @@ export function VideoWorkspaceModal({
     currentSegKeyRef.current = null;
     playedSegsRef.current.clear();
     lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
+        lastPlayedEndRef.current = Number.NEGATIVE_INFINITY;
     isSwitchingSegRef.current = false;
     bufferingRef.current = false;
     lastTimeRef.current = 0;
@@ -711,6 +717,13 @@ export function VideoWorkspaceModal({
 
     const existingPromise = inflightAudioRef.current.get(key);
     if (existingPromise) return existingPromise;
+    // Même segment, autre variante de voix (registre qui grandit) :
+    // une seule génération en vol par segment+langue, jamais deux
+    // audios concurrents pour la même réplique.
+    const segPrefix = dubAudioCacheKey(video.videoId, lang, segmentKey(seg), "");
+    for (const [k, promise] of inflightAudioRef.current) {
+      if (k.startsWith(segPrefix)) return promise;
+    }
 
     const p = (async () => {
       try {
@@ -833,15 +846,17 @@ export function VideoWorkspaceModal({
         // ignore
       }
 
-      // Si l'utilisateur recule manuellement (> 2.5 s), on ré-autorise les répliques à partir de curTime
+      // Recul du lecteur (seek de recalage interne, buffering, ou
+      // recul manuel dans le lecteur YouTube) : JAMAIS de purge des
+      // répliques déjà prononcées. Cause racine répétitions x2-4
+      // (retest Kevin 29/12) : le seek de recalage vers le début de
+      // la réplique attendue reculait de > 2,5 s, était pris pour un
+      // recul manuel, purgeait l'ensemble des joués et réinitialisait
+      // le curseur monotone -> passages déjà entendus rejoués, retard
+      // croissant. Seul un seek explicite via l'interface (moments
+      // clés, seekToSecond) ré-autorise les répliques. Ici on coupe
+      // seulement la voix en cours si elle ne correspond plus.
       if (curTime < lastTimeRef.current - 2.5) {
-        for (const seg of dubSegments) {
-          if (seg.endSec > curTime) {
-            playedSegsRef.current.delete(playedSegmentKey(seg));
-          }
-        }
-        lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
-        spokenRef.current = spokenRef.current.filter((x) => x.startSec < curTime);
         currentSegIdxRef.current = -1;
         currentSegKeyRef.current = null;
         if (audioElRef.current) {
@@ -862,7 +877,7 @@ export function VideoWorkspaceModal({
         // (retest Kevin 29/12 : anglais seul ~2 min après démarrage).
         if (bufferingRef.current) {
           const nextSeg = dubSegments.find(
-            (seg) => seg.endSec > curTime && !playedSegsRef.current.has(playedSegmentKey(seg))
+            (seg) => seg.endSec > curTime && seg.startSec >= lastPlayedEndRef.current - 0.25 && !playedSegsRef.current.has(playedSegmentKey(seg))
           );
           const coveredToNext =
             !nextSeg ||
@@ -964,12 +979,12 @@ export function VideoWorkspaceModal({
         return;
       }
       const upcomingIdx = dubSegments.findIndex(
-        (seg) => seg.endSec > curTime && !playedSegsRef.current.has(playedSegmentKey(seg))
+        (seg) => seg.endSec > curTime && seg.startSec >= lastPlayedEndRef.current - 0.25 && !playedSegsRef.current.has(playedSegmentKey(seg))
       );
       if (upcomingIdx >= 0 && currentSegIdxRef.current === -1) {
         const upcoming = dubSegments[upcomingIdx];
         if (
-          upcoming.startSec <= curTime + 4 &&
+          upcoming.startSec <= curTime + 10 &&
           !hasCachedAudioForSegment(upcoming, dubLang, speakerProfile?.speakers) &&
           !hasFailedAudioForSegment(upcoming, dubLang)
         ) {
@@ -987,7 +1002,7 @@ export function VideoWorkspaceModal({
         (s) =>
           curTime >= s.startSec &&
           curTime < s.endSec - 0.1 &&
-          canPlaySegment(s, playedSegsRef.current, lastPlayedStartRef.current)
+          canPlaySegment(s, playedSegsRef.current, lastPlayedStartRef.current, lastPlayedEndRef.current)
       );
 
       if (idx === -1 || idx === currentSegIdxRef.current) {
@@ -1024,6 +1039,12 @@ export function VideoWorkspaceModal({
       currentSegKeyRef.current = playedSegmentKey(seg);
       playedSegsRef.current.add(playedSegmentKey(seg));
       lastPlayedStartRef.current = seg.startSec;
+      lastPlayedEndRef.current = Math.max(lastPlayedEndRef.current, seg.endSec);
+      // Empreinte prononcée dès la RÉSERVATION du segment, pas après
+      // génération : un doublon renormalisé arrivant pendant l'attente
+      // réseau est ainsi bloqué lui aussi (une seule lecture).
+      spokenRef.current.push({ fp, sentences: sentenceFingerprints(seg.text), startSec: seg.startSec });
+      const claimedKey = playedSegmentKey(seg);
 
       try {
         if (audioElRef.current) {
@@ -1032,7 +1053,7 @@ export function VideoWorkspaceModal({
         }
 
         const audioUrl = await getSegmentAudioUrl(idx, dubSegments, speakerProfile, dubLang);
-        if (closedRef.current || !dubActiveRef.current || currentSegIdxRef.current !== idx) return;
+        if (closedRef.current || !dubActiveRef.current || currentSegKeyRef.current !== claimedKey) return;
 
         // Temps FRAIS du lecteur après l'attente réseau : l'offset calculé
         // avant la génération mettait la voix en retard sur l'image.
@@ -1057,7 +1078,6 @@ export function VideoWorkspaceModal({
           // Une seule voix à la fois : couper toute voix précédente.
           liveAudioRef.current.forEach(killAudio);
           liveAudioRef.current.clear();
-          spokenRef.current.push({ fp, sentences: sentenceFingerprints(seg.text), startSec: seg.startSec });
           const audio = new Audio(audioUrl);
           audio.volume = dubVolumeRef.current / 100;
           const preCalibrated = calibratedRateRef.current.get(dubAudioCacheKey(video.videoId, dubLang, segmentKey(seg), "rate"));
@@ -1307,7 +1327,16 @@ export function VideoWorkspaceModal({
           0,
           allSegments.findIndex((seg) => seg.endSec > startPos)
         );
-        const bufferSegs = allSegments.slice(firstIdx, firstIdx + 2);
+        const bufferTarget = dubBufferTargetSec(
+          totalSec,
+          detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+        );
+        const bufferSegs: DubSegment[] = [];
+        let bufferCov = 0;
+        for (let i = firstIdx; i < allSegments.length && bufferCov < bufferTarget; i++) {
+          bufferSegs.push(allSegments[i]);
+          bufferCov += Math.max(0, allSegments[i].endSec - Math.max(allSegments[i].startSec, startPos));
+        }
         // Échecs TTS jamais comptés comme prêts (audit 28/12 : 95 %
         // affiché alors que l'activation refusait encore de démarrer).
         const bufferReady = bufferSegs.filter((seg) =>
@@ -1334,10 +1363,10 @@ export function VideoWorkspaceModal({
         const rate = okAudioCount / elapsed;
         const eta =
           bufferSegs.length > 0 && bufferReady >= bufferSegs.length
-            ? " · premières répliques prêtes, démarrage imminent"
+            ? " · tampon d'avance prêt, démarrage imminent"
             : rate > 0.02 && bufferReady < bufferSegs.length
               ? ` · démarrage dans ~${Math.max(2, Math.ceil((bufferSegs.length - bufferReady) / rate))} s`
-              : " · démarrage dès la première réplique prête";
+              : " · préchargement du tampon d'avance (qualité d'abord)";
         setDubStatusText(
           `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount} segment${readyCount > 1 ? "s" : ""} prêt${readyCount > 1 ? "s" : ""}${activityLabel ? ` · ${activityLabel}` : ""} · ${Math.round(elapsed)} s${eta}`
         );
@@ -1412,15 +1441,32 @@ export function VideoWorkspaceModal({
           0,
           allSegments[i].endSec - Math.max(allSegments[i].startSec, startPos)
         );
-        if (settled >= 3) break;
+        if (coverageSec >= 45) break;
       }
-      // Démarrage dès la PREMIÈRE réplique prête (règle Olivier),
-      // même courte (< 5 s) et même si la suivante n'est pas encore
-      // prête : la pause de recalage annoncée prend le relais ensuite,
-      // jamais un vide silencieux ni une attente figée à 95 %.
-      void settled;
-      void coverageSec;
-      const enough = firstReadyIdx !== -1;
+      // QUALITÉ > FLEXIBILITÉ (principe Olivier 29/12) : préchargement
+      // d'un tampon d'avance avant démarrage, selon difficulté (durée,
+      // intervenants). La vidéo ne lit pas sans audio doublé d'avance :
+      // démarrer dès la première réplique laissait la vidéo avancer
+      // avec l'original pendant que le doublage travaillait derrière,
+      // d'où retard et répétitions perçues. La génération continue
+      // ensuite devant la lecture ; si l'avance se perd, pause de
+      // chargement annoncée (boucle de lecture), jamais l'original seul.
+      // Exceptions honnêtes : script terminé, ou tampon atteignant la
+      // fin réelle, ou tous les segments restants réglés.
+      const bufferTarget = dubBufferTargetSec(
+        totalSec,
+        detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+      );
+      const bufferEnd =
+        firstIdx + settled < allSegments.length
+          ? allSegments[firstIdx + settled - 1]?.endSec ?? 0
+          : Number.POSITIVE_INFINITY;
+      const enough =
+        firstReadyIdx !== -1 &&
+        (coverageSec >= bufferTarget ||
+          scriptDone ||
+          bufferEnd >= totalSec - 1 ||
+          firstIdx + settled >= allSegments.length);
       if (!enough) return;
       // JAMAIS attendre tout le script pour démarrer (retest Kevin
       // 29/12 : préparation jusqu'à la tranche 5/5, 9 segments prêts,
@@ -1446,6 +1492,7 @@ export function VideoWorkspaceModal({
       currentSegKeyRef.current = null;
       playedSegsRef.current.clear();
       lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
+        lastPlayedEndRef.current = Number.NEGATIVE_INFINITY;
       lastTimeRef.current = startPos;
       // À chaque sélection de langue de doublage : sous-titres
       // YouTube présents et piste demandée dans la langue choisie

@@ -209,12 +209,40 @@ export function cleanCachedDubSegments<T extends PlaybackSegment>(
 export function canPlaySegment(
   seg: PlaybackSegment,
   playedKeys: ReadonlySet<string>,
-  lastPlayedStartSec: number
+  lastPlayedStartSec: number,
+  lastPlayedEndSec: number = Number.NEGATIVE_INFINITY
 ): boolean {
   if (playedKeys.has(playedSegmentKey(seg))) return false;
   if (playedKeys.has(segmentKey(seg))) return false;
   if (seg.startSec < lastPlayedStartSec - 0.01) return false;
+  // Curseur monotone en INTERVALLE, pas seulement en début : une
+  // renormalisation peut décaler le début d'un passage déjà prononcé
+  // (nouvelle clé) ou réattribuer l'intervenant ; tout segment qui
+  // commence dans l'intervalle déjà lu est le même passage, jamais
+  // rejoué (répétitions x2-4, retest Kevin 29/12). Le segment suivant
+  // légitime commence à la fin bornée du précédent : il passe.
+  if (seg.startSec < lastPlayedEndSec - 0.25) return false;
   return true;
+}
+
+/**
+ * Tampon d'avance qualité avant démarrage (principe Olivier 29/12 :
+ * qualité > flexibilité). La vidéo ne démarre que lorsque l'audio
+ * doublé couvre ce tampon devant la position de lancement ; la
+ * génération continue ensuite devant la lecture, et si l'avance se
+ * perd, pause de chargement annoncée plutôt que l'original seul.
+ * Tampon selon difficulté : durée totale et nombre d'intervenants.
+ */
+export function dubBufferTargetSec(
+  totalSec: number,
+  speakerCount: number
+): number {
+  let target = 20;
+  if (totalSec > 300) target += 5;
+  if (totalSec > 900) target += 5;
+  if (speakerCount > 1) target += 5;
+  if (speakerCount > 3) target += 5;
+  return Math.min(40, target);
 }
 
 /**
