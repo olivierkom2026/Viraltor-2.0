@@ -30,7 +30,6 @@ import {
   filterGenericSegments,
   isNearDuplicateText,
   isRepeatedSpokenText,
-  isSemanticDuplicateText,
   sentenceFingerprints,
   textFingerprint,
   type SpokenEntry,
@@ -140,18 +139,14 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
       ) {
         continue;
       }
-      // Même passage qu'un segment récent, y compris REFORMULÉ par la
-      // tranche voisine et horodaté plus tard (fenêtre 90 s : retest
-      // Kevin Trudeau, segment relu en entier en minute 3). Même
-      // intervenant exigé pour la similarité sémantique, afin de ne
-      // jamais effacer la réponse d'un autre intervenant.
+      // Même texte quasi identique qu'un segment récent (fenêtre 30 s,
+      // pas seulement les 3 précédents : le script peut intercaler des
+      // variantes), même intervenant mal attribué : une seule occurrence.
       const recentDup = out.some(
         (r) =>
-          seg.startSec - r.endSec < 90 &&
+          seg.startSec - r.endSec < 30 &&
           seg.startSec >= r.startSec &&
-          (isNearDuplicateText(r.text, seg.text) ||
-            ((r.speakerId ?? "") === (seg.speakerId ?? "") &&
-              isSemanticDuplicateText(r.text, seg.text)))
+          isNearDuplicateText(r.text, seg.text)
       );
       if (recentDup) continue;
       // Même moment + même voix qu'un segment déjà gardé (doublon de
