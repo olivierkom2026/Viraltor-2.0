@@ -422,3 +422,30 @@ export function startCoverageHoleSec<T extends PlaybackSegment>(
   }
   return 0;
 }
+
+/**
+ * Progression de préparation HONNÊTE avant démarrage (retest Kevin
+ * HEAD 18e4f86 : 90 % figé, début non analysé, voix jamais démarrée).
+ * Cause : le pourcentage comptait les segments TTS prêts d'un tampon
+ * composé de segments ULTÉRIEURS ; tous prêts = 90 % alors que le
+ * début manquait et que l'activation était interdite. Règle : tant
+ * que le début n'est pas couvert, plafond 50 % ; ensuite le
+ * pourcentage suit le span audio contigu réellement prêt rapporté
+ * au tampon cible, plafonné à 90 % avant activation.
+ */
+export function dubPrepProgressPct(args: {
+  startHoleSec: number;
+  contiguousReadySpanSec: number;
+  bufferTargetSec: number;
+  scriptCoveredRatio: number;
+}): number {
+  const spanRatio =
+    args.bufferTargetSec > 0
+      ? Math.min(1, Math.max(0, args.contiguousReadySpanSec / args.bufferTargetSec))
+      : 0;
+  if (args.startHoleSec > 0) {
+    // Début manquant : la couverture du reste ne vaut pas 90 %.
+    return Math.min(50, Math.round(Math.max(spanRatio, Math.min(1, args.scriptCoveredRatio)) * 50));
+  }
+  return Math.min(90, Math.round(spanRatio * 90));
+}

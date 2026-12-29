@@ -20,7 +20,7 @@ for (const name of ["voice-text", "dub-playback"]) {
   });
   writeFileSync(join(dir, `${name}.mjs`), outputText.replace("./voice-text", "./voice-text.mjs"));
 }
-const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments, nextUnplayedSegment, contiguousReadySpanSec, startCoverageHoleSec, playedSegmentKey } =
+const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments, nextUnplayedSegment, contiguousReadySpanSec, startCoverageHoleSec, playedSegmentKey, dubPrepProgressPct } =
   await import(join(dir, "dub-playback.mjs"));
 
 const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, text, speakerId });
@@ -196,3 +196,11 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
   assert.equal(startCoverageHoleSec([],0,25),Infinity);
 }
 console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");
+
+// Progression honnête : début manquant = jamais 90 % figé (Kevin 18e4f86)
+{
+  assert.ok(dubPrepProgressPct({ startHoleSec: 75, contiguousReadySpanSec: 0, bufferTargetSec: 25, scriptCoveredRatio: 1 }) <= 50);
+  assert.equal(dubPrepProgressPct({ startHoleSec: 0, contiguousReadySpanSec: 25, bufferTargetSec: 25, scriptCoveredRatio: 0.2 }), 90);
+  assert.equal(dubPrepProgressPct({ startHoleSec: 0, contiguousReadySpanSec: 0, bufferTargetSec: 25, scriptCoveredRatio: 1 }), 0);
+}
+console.log("verify-dub-playback: progression honnête OK");
