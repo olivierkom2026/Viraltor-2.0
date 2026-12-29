@@ -85,14 +85,47 @@ function sanitizeSpeechAlignedSegments(
       ? v
       : profile.ageGroup;
 
-  const sorted = raw
+  const filtered = raw.filter(
+    (s) =>
+      typeof s.startSec === "number" &&
+      typeof s.text === "string" &&
+      s.text.trim().length > 2 &&
+      // Rejet des segments génériques/inventés (musique seule, remplissage)
+      !isGenericDubText(s.text)
+  );
+  // Horodatages RELATIFS vs ABSOLUS (cause racine retest Kevin 29/12 :
+  // segments répétés x3-4 puis couverture rompue ~2:30). Le modèle
+  // reçoit la vidéo entière : pour une tranche tardive il peut renvoyer
+  // soit des timecodes absolus, soit des timecodes relatifs au début de
+  // la tranche, soit re-décrire le début de la vidéo. L'ancien code
+  // RECALAIT tout segment hors fenêtre dans la tranche
+  // (start = max(chunkStart, rawStart)) : le contenu du début était
+  // rejoué à chaque tranche, tassé au début de fenêtre, puis plus rien
+  // ne couvrait la fin de tranche (anglais seul, script cru complet).
+  // Règle transcript horodaté (principe concurrent, sans copie) :
+  // un segment n'existe qu'à son horodatage réel dans la fenêtre.
+  // - Tous les timecodes dans [0, longueur de tranche] et aucun dans la
+  //   fenêtre absolue : relatifs, on ajoute le décalage de tranche.
+  // - Sinon : absolus, tout segment hors fenêtre est REJETÉ, jamais
+  //   recalé dans la tranche.
+  const chunkLen = chunkEndSec - chunkStartSec;
+  const starts = filtered.map((s) => s.startSec as number);
+  const relativeTimestamps =
+    chunkStartSec > 0 &&
+    starts.length > 0 &&
+    starts.every((v) => v >= 0 && v <= chunkLen + 2) &&
+    !starts.some((v) => v >= chunkStartSec - 2);
+  const offset = relativeTimestamps ? chunkStartSec : 0;
+  const sorted = filtered
+    .map((s) => ({
+      ...s,
+      startSec: (s.startSec as number) + offset,
+      endSec: typeof s.endSec === "number" ? s.endSec + offset : s.endSec,
+    }))
     .filter(
       (s) =>
-        typeof s.startSec === "number" &&
-        typeof s.text === "string" &&
-        s.text.trim().length > 2 &&
-        // Rejet des segments génériques/inventés (musique seule, remplissage)
-        !isGenericDubText(s.text)
+        (s.startSec as number) >= chunkStartSec - 2 &&
+        (s.startSec as number) < chunkEndSec - 0.5
     )
     .sort((a, b) => (a.startSec as number) - (b.startSec as number));
 
