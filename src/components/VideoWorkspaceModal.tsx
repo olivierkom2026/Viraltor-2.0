@@ -129,7 +129,8 @@ type YTPlayerInstance = {
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
   setVolume?: (volume: number) => void;
   getVolume?: () => number;
-  unloadModule?: (module: string) => void;
+  loadModule?: (module: string) => void;
+  setOption?: (module: string, option: string, value: unknown) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   destroy: () => void;
@@ -507,12 +508,16 @@ export function VideoWorkspaceModal({
           autoplay: 1,
           rel: 0,
           modestbranding: 1,
-          cc_load_policy: 0,
+          cc_load_policy: 1,
         },
         events: {
           onReady: (e: { target: YTPlayerInstance }) => {
+            // Principe de base (Olivier 29/12) : sous-titres/script
+            // YouTube présents, jamais désactivés — c'est la
+            // transcription fournie par YouTube qui facilite le
+            // doublage, traduite ensuite dans la langue choisie.
             try {
-              e.target.unloadModule?.("captions");
+              e.target.loadModule?.("captions");
             } catch {
               // ignore
             }
@@ -1392,8 +1397,12 @@ export function VideoWorkspaceModal({
       playedSegsRef.current.clear();
       lastPlayedStartRef.current = Number.NEGATIVE_INFINITY;
       lastTimeRef.current = startPos;
+      // À chaque sélection de langue de doublage : sous-titres
+      // YouTube présents et piste demandée dans la langue choisie
+      // quand YouTube la fournit (script récupéré puis traduit).
       try {
-        ytPlayerRef.current?.unloadModule?.("captions");
+        ytPlayerRef.current?.loadModule?.("captions");
+        ytPlayerRef.current?.setOption?.("captions", "track", { languageCode: dubLang });
       } catch {
         // ignore
       }
@@ -2536,7 +2545,7 @@ export function VideoWorkspaceModal({
               <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 {t.originLabel} : {video.originalLang}
               </span>
-              {(dubActive || dubLoading) && (
+              {true && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
                   <VolumeX className="h-3 w-3" /> {t.dubBadgeLabel} {dubLang.toUpperCase()}
                   {speakerProfile
@@ -2914,7 +2923,7 @@ export function VideoWorkspaceModal({
                     )}
                   </button>
 
-                  {(dubActive || dubLoading) && (
+                  {true && (
                     <div className="mt-3 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
                       <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
                         🔊 {t.originalVolumeLabel} · {origVolume} %
