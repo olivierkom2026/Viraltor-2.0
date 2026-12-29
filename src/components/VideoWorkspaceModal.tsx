@@ -1294,7 +1294,7 @@ export function VideoWorkspaceModal({
     let activityLabel = "";
 
     const updateProgress = () => {
-      if (!alive() || quotaTerminal) return;
+      if (!alive() || (quotaTerminal && !activated)) return;
       const knownTotal = Math.max(allSegments.length, 1);
       if (!activated) {
         // Avant démarrage : progression du TAMPON de démarrage et
@@ -1358,15 +1358,31 @@ export function VideoWorkspaceModal({
               Math.round((knownTotal * totalSec) / Math.max(30, coveredSec))
             );
       const fullyReady = scriptDone && readyCount >= allSegments.length;
-      const pct = fullyReady
-        ? 100
-        : Math.min(99, Math.round((readyCount / estimatedTotal) * 100));
+      // Progression suivant la POSITION RÉELLE de lecture (Olivier
+      // 28/12, réappliquée seule le 29/12 sans les couches détection
+      // annulées) : une fois démarré, le pourcentage suit en continu
+      // la position dans la durée totale, 100 % uniquement à la fin
+      // réelle de la vidéo. L'état de préparation (segments prêts /
+      // total estimé, ou arrêt quota) reste dans le texte de statut.
+      let posSec = startPos;
+      try {
+        posSec = ytPlayerRef.current?.getCurrentTime() ?? startPos;
+      } catch { /* ignore */ }
+      const pct =
+        totalSec > 0 && posSec >= totalSec - 0.5
+          ? 100
+          : Math.min(99, Math.max(0, Math.round((posSec / Math.max(1, totalSec)) * 100)));
       setDubProgress(pct);
-      setDubStatusText(
-        fullyReady
-          ? `${t.dubActiveBanner} (${lang.toUpperCase()})`
-          : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount}/${estimatedTotal}${activityLabel ? ` · ${activityLabel}` : ""} · arrière-plan`
-      );
+      if (quotaTerminal) {
+        // État quota clair conservé, seul le pourcentage suit la lecture.
+        setDubStatusText(getDict(lang).dubQuotaStoppedMsg);
+      } else {
+        setDubStatusText(
+          fullyReady
+            ? `${t.dubActiveBanner} (${lang.toUpperCase()})`
+            : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount}/${estimatedTotal}${activityLabel ? ` · ${activityLabel}` : ""} · arrière-plan`
+        );
+      }
     };
 
     const maybeActivate = () => {
@@ -1456,13 +1472,23 @@ export function VideoWorkspaceModal({
     // s'arrête tout seul quand le run meurt ou quand tout est prêt
     // jusqu'à la fin (100 % uniquement dans ce cas).
     const progressTimer = setInterval(() => {
-      if (!alive() || closedRef.current || quotaTerminal) {
+      if (!alive() || closedRef.current || (quotaTerminal && !activated)) {
         clearInterval(progressTimer);
         return;
       }
-      if (activated && scriptDone && readyCount >= allSegments.length) {
-        clearInterval(progressTimer);
-        return;
+      // Le battement continue pendant toute la lecture (préparation
+      // terminée ou arrêtée quota comprise) pour que la progression
+      // suive la position réelle jusqu'à la fin, 100 % à la fin seule.
+      if (activated) {
+        let pos = 0;
+        try {
+          pos = ytPlayerRef.current?.getCurrentTime() ?? 0;
+        } catch { /* ignore */ }
+        if (totalSec > 0 && pos >= totalSec - 0.5) {
+          updateProgress();
+          clearInterval(progressTimer);
+          return;
+        }
       }
       // Réessayer l'activation à chaque battement : une condition
       // devenue vraie sans événement TTS/tranche (couverture, cache)
@@ -2655,10 +2681,10 @@ export function VideoWorkspaceModal({
               <div className="mt-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-2.5">
                 <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                   <Headphones className="h-3.5 w-3.5" />
-                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · {t.originalVolumeLabel} {ytAutoDubMuted ? 0 : origVolume} %
+                  {t.dubActiveBanner} ({dubLang.toUpperCase()}) · {t.originalVolumeLabel} {ytAutoDubMuted ? 0 : origVolume} % · {dubProgress} %
                   {dubPreparingMore && (
                     <span className="ml-2 normal-case tracking-normal text-slate-500 dark:text-slate-400">
-                      · {dubStatusText} ({dubProgress} %)
+                      · {dubStatusText}
                     </span>
                   )}
                 </p>
