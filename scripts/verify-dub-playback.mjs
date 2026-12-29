@@ -101,12 +101,13 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
   assert.deepEqual(out.map((x) => x.startSec), [0, 6, 60]);
 }
 
-// 8) Clés de cache versionnées v2
+// 8) Clés de cache versionnées v3 + videoId (ancien cache invalidé)
 {
-  assert.equal(dubSegmentsCacheKey("fr"), "v2:fr");
-  assert.equal(dubLangFromCacheKey("v2:es"), "es");
+  assert.equal(dubSegmentsCacheKey("vid", "fr"), "v3:vid:fr");
+  assert.equal(dubLangFromCacheKey("v3:vid:es"), "es");
+  assert.equal(dubLangFromCacheKey("v2:es"), null);
   assert.equal(dubLangFromCacheKey("fr"), null);
-  assert.ok(dubAudioCacheKey("vid", "fr", "k", "v").startsWith("v2:vid:fr:"));
+  assert.ok(dubAudioCacheKey("vid", "fr", "k", "v").startsWith("v3:vid:fr:"));
 }
 
 // 9) Intervalle déjà lu : passage décalé/réattribué jamais rejoué
@@ -130,5 +131,27 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
   assert.ok(!merged.some(x=>x.text.includes("Ancienne")));
   assert.ok(merged.some(x=>x.text==="Hors fenêtre"));
   assert.equal(replaceChunkSegments(oldSegs,[],0,120),oldSegs);
+}
+// 12) Variantes reformulées séquentielles du même passage (Kevin 29/12) :
+// le serveur sérialisait les chevauchements, les reformulations passaient
+// sous le seuil quasi-identique et étaient lues 2-4 fois.
+{
+  const out = cleanCachedDubSegments([
+    seg(0, 8, "Vous n'êtes pas prêts à faire un sacrifice pour devenir riches"),
+    seg(8, 16, "Vous n'êtes pas prêts à faire un sacrifice pour être riches"),
+    seg(16, 24, "Vous ne voulez pas faire de sacrifice pour devenir riches"),
+    seg(24, 32, "La volonté d'apprendre est la première qualité requise ici"),
+    seg(120, 128, "Vous n'êtes pas prêts à faire un sacrifice pour devenir riches"),
+  ]);
+  assert.deepEqual(out.map((x) => x.startSec), [0, 24, 120]);
+}
+// 13) Même créneau, intervenant mal attribué, texte reformulé : un seul
+{
+  const out = normalizeSegmentsForPlayback([
+    seg(0, 8, "Le secret est de rester enseignable chaque jour", "S1"),
+    seg(1, 9, "Le secret c'est de rester enseignable tous les jours", "S2"),
+    seg(9, 16, "Ensuite il raconte son apprentissage du kung fu", "S1"),
+  ]);
+  assert.equal(out.length, 2);
 }
 console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");

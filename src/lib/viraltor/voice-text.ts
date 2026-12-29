@@ -15,7 +15,7 @@ function normalizeWords(text: string): string[] {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
-    .replace(/[^a-z0-9\s']/g, " ")
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
 }
@@ -83,6 +83,48 @@ export function isNearDuplicateText(a: string, b: string): boolean {
   return union > 0 && intersection / union >= 0.8;
 }
 
+/**
+ * Similarité de texte 0..1 (Dice sur multi-ensemble de mots ; bigrammes
+ * de caractères pour les langues sans espaces type chinois/japonais).
+ * Déduplication autoritaire (retest Kevin 29/12, HEAD afac979) : le même
+ * passage reformulé par le modèle (« vous n'êtes pas prêts à… » puis
+ * « vous ne voulez pas… ») passait sous le seuil quasi-identique 0,8 et
+ * était lu 2-4 fois dans les 2 premières minutes. Un seuil de
+ * reformulation, appliqué UNIQUEMENT à proximité temporelle (même
+ * fenêtre/chevauchement/adjacent), attrape ces variantes sans effacer
+ * un refrain repris plus tard.
+ */
+function similarityTokens(text: string): string[] {
+  const words = normalizeWords(text);
+  if (words.length >= 3) return words;
+  const compact = words.join("");
+  if (compact.length < 8) return words;
+  const grams: string[] = [];
+  for (let i = 0; i + 1 < compact.length; i++) grams.push(compact.slice(i, i + 2));
+  return grams;
+}
+export function textSimilarity(a: string, b: string): number {
+  const ta = similarityTokens(a);
+  const tb = similarityTokens(b);
+  if (ta.length === 0 || tb.length === 0) return 0;
+  const counts = new Map<string, number>();
+  for (const t of ta) counts.set(t, (counts.get(t) ?? 0) + 1);
+  let common = 0;
+  for (const t of tb) {
+    const c = counts.get(t) ?? 0;
+    if (c > 0) { common++; counts.set(t, c - 1); }
+  }
+  return (2 * common) / (ta.length + tb.length);
+}
+/** Même passage reformulé (à n'appliquer qu'à proximité temporelle). */
+export function isReformulatedDuplicate(a: string, b: string, threshold = 0.6): boolean {
+  if (isNearDuplicateText(a, b)) return true;
+  const wa = normalizeWords(a).length;
+  const wb = normalizeWords(b).length;
+  if (Math.min(wa, wb) < 6 && Math.min(a.length, b.length) < 40) return false;
+  return textSimilarity(a, b) >= threshold;
+}
+
 /** Empreinte normalisée d'une réplique, pour la garde anti-rejeu à la lecture. */
 export function textFingerprint(text: string): string {
   return normalizeWords(text).join(" ");
@@ -122,7 +164,7 @@ export function isRepeatedSpokenText(
   text: string,
   spoken: SpokenEntry[],
   startSec: number,
-  windowSec = 30
+  windowSec = 45
 ): boolean {
   const fp = textFingerprint(text);
   if (!fp) return false;
@@ -130,16 +172,20 @@ export function isRepeatedSpokenText(
     (x) => startSec - x.startSec < windowSec && startSec >= x.startSec
   );
   if (recent.length === 0) return false;
-  if (recent.some((x) => x.fp === fp || isNearDuplicateText(x.fp, fp))) {
+  if (recent.some((x) => x.fp === fp || isReformulatedDuplicate(x.fp, fp))) {
     return true;
   }
   const sentences = sentenceFingerprints(text);
   if (sentences.length === 0) return false;
-  const spokenSentences = new Set(recent.flatMap((x) => x.sentences));
+  const spokenSentences = recent.flatMap((x) => x.sentences);
   const totalWords = fp.split(" ").filter(Boolean).length;
   let repeatedWords = 0;
   for (const s of sentences) {
-    if (spokenSentences.has(s)) repeatedWords += s.split(" ").length;
+    // Phrase reformulée, pas seulement identique : même idée redite
+    // avec d'autres mots dans la fenêtre = répétition (Kevin 29/12).
+    if (spokenSentences.some((r) => r === s || textSimilarity(r, s) >= 0.6)) {
+      repeatedWords += s.split(" ").length;
+    }
   }
   return totalWords > 0 && repeatedWords / totalWords >= 0.5;
 }

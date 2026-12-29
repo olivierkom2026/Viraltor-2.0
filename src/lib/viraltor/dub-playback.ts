@@ -29,6 +29,7 @@ import {
   dedupeRepeatedPhrases,
   filterGenericSegments,
   isNearDuplicateText,
+  isReformulatedDuplicate,
   isRepeatedSpokenText,
   sentenceFingerprints,
   textFingerprint,
@@ -37,23 +38,31 @@ import {
 
 /**
  * Version du cache de doublage (segments + audio, en mémoire dans la
- * modale). v2 (28/12/2026) : invalide proprement les entrées générées
- * avant la déduplication phrase par phrase — un cache ancien contenant
- * des segments dupliqués ne doit plus jamais être relu tel quel.
+ * modale). v2 (28/12/2026) : invalide les entrées d'avant la
+ * déduplication phrase par phrase. v3 (29/12/2026, retest Kevin HEAD
+ * afac979) : invalide les segments anciens contenant des variantes
+ * reformulées du même passage (répétitions 2-4x des 2 premières
+ * minutes malgré le remplacement de fenêtre : la tranche couverte
+ * n'était plus régénérée, l'ancien cache survivait) et la clé porte
+ * désormais le videoId (un cache de langue seul pouvait servir les
+ * segments d'une autre vidéo si la modale était réutilisée).
  * L'historique et la bibliothèque (localStorage, autres clés) ne sont
  * pas touchés.
  */
-export const DUB_CACHE_VERSION = 2;
+export const DUB_CACHE_VERSION = 3;
 
-/** Clé du cache de segments d'une langue (versionnée). */
-export function dubSegmentsCacheKey(lang: string): string {
-  return `v${DUB_CACHE_VERSION}:${lang}`;
+/** Clé du cache de segments d'une vidéo+langue (versionnée). */
+export function dubSegmentsCacheKey(videoId: string, lang: string): string {
+  return `v${DUB_CACHE_VERSION}:${videoId}:${lang}`;
 }
 
 /** Langue portée par une clé de cache de segments, ou null si ancienne version. */
 export function dubLangFromCacheKey(key: string): string | null {
   const prefix = `v${DUB_CACHE_VERSION}:`;
-  return key.startsWith(prefix) ? key.slice(prefix.length) : null;
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const sep = rest.lastIndexOf(":");
+  return sep > 0 ? rest.slice(sep + 1) : null;
 }
 
 /** Clé du cache audio d'un segment (versionnée). */
@@ -121,7 +130,7 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
         overlap > 0 &&
         shorter > 0 &&
         overlap / shorter > 0.25 &&
-        (sameSpeaker || isNearDuplicateText(prev.text, seg.text))
+        (sameSpeaker || isReformulatedDuplicate(prev.text, seg.text, 0.5))
       ) {
         // On garde le segment le plus long (le plus complet), à timecode égal.
         if (seg.endSec - seg.startSec > prev.endSec - prev.startSec) {
@@ -133,9 +142,9 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
       // doublon de génération, pas un refrain (retest 28/12 : même
       // phrase dite deux fois, segments qui se chevauchent).
       if (
-        sameSpeaker &&
         seg.startSec - prev.endSec < 20 &&
-        isNearDuplicateText(prev.text, seg.text)
+        ((sameSpeaker && isNearDuplicateText(prev.text, seg.text)) ||
+          isReformulatedDuplicate(prev.text, seg.text))
       ) {
         continue;
       }
@@ -145,16 +154,18 @@ export function normalizeSegmentsForPlayback<T extends PlaybackSegment>(
       const recentDup = out.some(
         (r) =>
           seg.startSec - r.endSec < 30 &&
+          seg.startSec - r.startSec < 45 &&
           seg.startSec >= r.startSec &&
-          isNearDuplicateText(r.text, seg.text)
+          isReformulatedDuplicate(r.text, seg.text)
       );
       if (recentDup) continue;
       // Même moment + même voix qu'un segment déjà gardé (doublon de
       // tranche avec texte reformulé) : un seul passage lu.
       const sameSlot = out.some(
         (r) =>
-          Math.abs(r.startSec - seg.startSec) < 1.5 &&
-          (r.speakerId ?? "") === (seg.speakerId ?? "")
+          Math.abs(r.startSec - seg.startSec) < 2.5 &&
+          ((r.speakerId ?? "") === (seg.speakerId ?? "") ||
+            isReformulatedDuplicate(r.text, seg.text, 0.5))
       );
       if (sameSlot) continue;
       // Chevauchement léger entre intervenants différents : on borne la fin

@@ -1216,7 +1216,7 @@ export function VideoWorkspaceModal({
     const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
     const startedAt = Date.now();
 
-    const cachedEntry = segmentsByLangRef.current.get(dubSegmentsCacheKey(lang));
+    const cachedEntry = segmentsByLangRef.current.get(dubSegmentsCacheKey(video.videoId, lang));
     const sharedProfile = sharedProfileRef.current;
     // Registre partagé entre langues mais EXTENSIBLE : identité stable
     // pour les voix connues, ajout des nouveaux intervenants réels
@@ -1232,7 +1232,7 @@ export function VideoWorkspaceModal({
     // répétées filtrés avant lecture, cache réécrit nettoyé (aucun appel API).
     let allSegments: DubSegment[] = cleanCachedDubSegments(cachedExtended.segments);
     if (cachedEntry) {
-      segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
         segments: allSegments,
         profile: cachedEntry.profile,
         complete: cachedEntry.complete,
@@ -1256,7 +1256,7 @@ export function VideoWorkspaceModal({
     if (scriptDone && cachedMaxEnd < totalSec - 20) {
       scriptDone = false;
       if (cachedEntry) {
-        segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
+        segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
           segments: allSegments,
           profile: cachedEntry.profile,
           complete: false,
@@ -1705,7 +1705,7 @@ export function VideoWorkspaceModal({
             // Ne pas retraduire ce qui est déjà couvert dans la cible
             void 0;
             setDubSegments(allSegments);
-            segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
+            segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
               segments: allSegments,
               profile: detectedProfile,
               complete: false,
@@ -2045,7 +2045,7 @@ export function VideoWorkspaceModal({
             setDubSegments(allSegments);
             // Sauvegarde partielle continue : une bascule de langue
             // pendant la préparation réutilise tout ce qui existe déjà.
-            segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
+            segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
               segments: allSegments,
               profile: detectedProfile,
               complete: false,
@@ -2147,7 +2147,7 @@ export function VideoWorkspaceModal({
         };
       }
       setSpeakerProfile(finalProfile);
-      segmentsByLangRef.current.set(dubSegmentsCacheKey(lang), {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
         segments: allSegments,
         profile: finalProfile,
         // Jamais « complet » si des tranches manquent : une relance
@@ -2384,13 +2384,13 @@ export function VideoWorkspaceModal({
   function handleSwitchDubLang(next: string) {
     if (next === dubLang) return;
     const wasDubbing = dubActive || dubLoading;
-    const prevEntry = segmentsByLangRef.current.get(dubSegmentsCacheKey(dubLang));
+    const prevEntry = segmentsByLangRef.current.get(dubSegmentsCacheKey(video.videoId, dubLang));
     const mergedPrev = cleanCachedDubSegments([
       ...(prevEntry?.segments ?? []),
       ...dubSegments,
     ]);
     if (mergedPrev.length > 0) {
-      segmentsByLangRef.current.set(dubSegmentsCacheKey(dubLang), {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, dubLang), {
         segments: mergedPrev,
         profile: speakerProfile ?? prevEntry?.profile ?? null,
         complete: prevEntry?.complete ?? false,
@@ -2417,10 +2417,10 @@ export function VideoWorkspaceModal({
     if (wasDubbing) applyDucking();
     setDubLang(next);
     dubLangRef.current = next;
-    const cached = segmentsByLangRef.current.get(dubSegmentsCacheKey(next));
+    const cached = segmentsByLangRef.current.get(dubSegmentsCacheKey(video.videoId, next));
     const cleanedCached = cached ? cleanCachedDubSegments(cached.segments) : [];
     if (cached) {
-      segmentsByLangRef.current.set(dubSegmentsCacheKey(next), {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, next), {
         segments: cleanedCached,
         profile: cached.profile,
         complete: cached.complete,
