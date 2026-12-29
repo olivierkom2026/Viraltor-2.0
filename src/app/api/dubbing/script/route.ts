@@ -281,6 +281,7 @@ Réponds STRICTEMENT en JSON valide :
       temperature: 0.05,
       maxTokens: 3200,
       timeoutMs: 45000,
+      requireWatchedVideo: true,
     });
 
     if (ai?.text) {
@@ -319,10 +320,21 @@ Réponds STRICTEMENT en JSON valide :
           profile,
           registry
         );
-        // Aucune parole (déclarée par le modèle, ou tous les segments
-        // rejetés comme génériques) : réponse honnête 200, pas de faux
-        // doublage. Un retry a déjà eu lieu si le modèle avait inventé.
-        if ((parsed.noSpeech === true && segments.length === 0) || (segments.length === 0 && attempt === 1)) {
+        // noSpeech STRICT (retest Kevin 29/12, départ 1:03, tranche
+        // 2/5, aucun segment puis faux « Aucune parole détectée ») :
+        // seulement si le modèle a réellement regardé/écouté la vidéo,
+        // déclare explicitement aucune parole, ne renvoie ni segment
+        // ni intervenant, ET le confirme au second essai. Un échec
+        // quota/réseau/analyse, un repli aveugle, un JSON illisible ou
+        // des segments tous filtrés (génériques/timing) ne deviennent
+        // JAMAIS noSpeech : ils remontent en échec honnête ci-dessous.
+        const declaredNoSpeech =
+          ai.watchedVideo &&
+          parsed.noSpeech === true &&
+          rawSegments.length === 0 &&
+          (parsed.speakers ?? []).length === 0 &&
+          segments.length === 0;
+        if (declaredNoSpeech && attempt === 1) {
           return NextResponse.json({
             totalDurationSec,
             chunkStartSec,
@@ -358,8 +370,16 @@ Réponds STRICTEMENT en JSON valide :
             segments,
           });
         }
+        if (segments.length === 0 && !declaredNoSpeech && attempt === 1) {
+          // Analyse aboutie mais inexploitable (segments filtrés ou
+          // vides sans déclaration noSpeech) : échec d'analyse honnête,
+          // jamais converti en « aucune parole ».
+          lastFailure = "unavailable";
+          break;
+        }
       } catch {
-        // retry
+        // JSON illisible : retry, puis échec honnête — pas noSpeech.
+        if (attempt === 1) lastFailure = "unavailable";
       }
     }
     if (failure) lastFailure = failure;

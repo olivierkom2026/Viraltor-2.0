@@ -20,6 +20,8 @@ type CallOptions = {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Analyse vidéo obligatoire : aucun repli texte/Groq aveugle. */
+  requireWatchedVideo?: boolean;
 };
 
 async function callGeminiOnce(
@@ -169,6 +171,11 @@ export async function callViraltorAIWithStatus(
         // refus (économie des crédits gratuits, règle Olivier).
         if (withVideo.failure === "quota") break;
       }
+      // Analyse de tranche : un modèle qui n'a pas regardé/écouté la
+      // vidéo ne peut pas conclure « aucune parole » (retest Kevin
+      // 29/12 : faux noSpeech, quota non affiché). On remonte la
+      // raison réelle (quota/réseau/indisponible) au lieu d'inventer.
+      if (opts.requireWatchedVideo && opts.youtubeUrl) continue;
       const textOnly = await callGeminiOnce(model, geminiKey, opts, false);
       if (textOnly.text) {
         return { result: { text: textOnly.text, provider: "gemini", model, watchedVideo: false }, failure: null };
@@ -178,6 +185,9 @@ export async function callViraltorAIWithStatus(
     }
   }
 
+  if (opts.requireWatchedVideo && opts.youtubeUrl) {
+    return { result: null, failure: failure ?? "unavailable" };
+  }
   const groq = await callGroq(opts);
   if (groq.text) {
     return { result: { text: groq.text, provider: "groq", model: GROQ_MODEL, watchedVideo: false }, failure: null };
