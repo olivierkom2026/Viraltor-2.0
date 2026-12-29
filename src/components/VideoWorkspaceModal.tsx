@@ -475,14 +475,6 @@ export function VideoWorkspaceModal({
         }
       }
       const deadline = Date.now() + 2500;
-      // Signaux accumulés sur toute la fenêtre : une lecture partielle
-      // (liste captions chargée avant le titre/piste courante) ne doit
-      // pas faire conclure trop tôt. Gestion automatique (Olivier
-      // 28/12) : aucun bouton manuel, l'outil gère l'écho seul.
-      const accAudio = new Set<string>();
-      const accCaptions = new Set<string>();
-      let accCurrentCaption: string | null = null;
-      let accPlayerTitle: string | null = null;
       for (;;) {
         const audioTrackLangs = langCodesFromTracks(
           player?.getAvailableAudioTracks?.()
@@ -501,20 +493,14 @@ export function VideoWorkspaceModal({
             );
           }
         }
-        audioTrackLangs.forEach((l) => accAudio.add(l));
-        captionTrackLangs.forEach((l) => accCaptions.add(l));
-        if (currentCaptionLang) accCurrentCaption = currentCaptionLang;
-        const seenTitle = player?.getVideoData?.()?.title ?? null;
-        if (seenTitle) accPlayerTitle = seenTitle;
         const assessment = assessYtAutoDub({
           targetLang: lang,
           originalLang: video.originalLang,
-          audioTrackLangs: [...accAudio],
-          captionTrackLangs: [...accCaptions],
-          currentCaptionLang: accCurrentCaption,
-          playerTitle: accPlayerTitle,
+          audioTrackLangs,
+          captionTrackLangs,
+          currentCaptionLang,
+          playerTitle: player?.getVideoData?.()?.title ?? null,
           originalTitle: video.originalTitle,
-          translatedTitle: video.translatedTitle,
         });
         detected = assessment.detected;
         // loadModule peut réveiller le lecteur : réappliquer le niveau
@@ -525,11 +511,9 @@ export function VideoWorkspaceModal({
           try { player?.pauseVideo(); } catch { /* ignore */ }
           applyDucking();
         }
-        // Signaux complets et négatifs : ne pas attendre toute la
-        // fenêtre (la sonde accumulative à 4 s retardait chaque
-        // démarrage sans rien apprendre de plus).
-        const signalsComplete = accCaptions.size > 0 && Boolean(accPlayerTitle);
-        if (detected || signalsComplete || Date.now() >= deadline) break;
+        const sawAnyTrack =
+          audioTrackLangs.length > 0 || captionTrackLangs.length > 0;
+        if (detected || sawAnyTrack || Date.now() >= deadline) break;
         // Attendre onApiChange (module prêt) ou 300 ms, puis relire.
         await Promise.race([
           new Promise<void>((resolve) => {
@@ -1426,18 +1410,9 @@ export function VideoWorkspaceModal({
               Math.round((knownTotal * totalSec) / Math.max(30, coveredSec))
             );
       const fullyReady = scriptDone && readyCount >= allSegments.length;
-      // Progression RÉELLE synchronisée continuellement avec la
-      // lecture (Olivier 28/12) : une fois démarré, le pourcentage
-      // suit la position réelle dans la durée totale, 100 % uniquement
-      // à la fin réelle de la vidéo. L'état de préparation reste dans
-      // le texte de statut (segments prêts / total estimé).
-      let posSec = startPos;
-      try { posSec = ytPlayerRef.current?.getCurrentTime() ?? startPos; } catch { /* ignore */ }
-      const playbackPct = totalSec > 0 ? (posSec / totalSec) * 100 : 0;
-      const pct =
-        totalSec > 0 && posSec >= totalSec - 0.5
-          ? 100
-          : Math.min(99, Math.max(0, Math.round(playbackPct)));
+      const pct = fullyReady
+        ? 100
+        : Math.min(99, Math.round((readyCount / estimatedTotal) * 100));
       setDubProgress(pct);
       setDubStatusText(
         fullyReady
@@ -1537,16 +1512,9 @@ export function VideoWorkspaceModal({
         clearInterval(progressTimer);
         return;
       }
-      // Le battement continue pendant toute la lecture pour que la
-      // progression suive la position réelle jusqu'à la fin.
-      if (activated) {
-        let pos = 0;
-        try { pos = ytPlayerRef.current?.getCurrentTime() ?? 0; } catch { /* ignore */ }
-        if (totalSec > 0 && pos >= totalSec - 0.5) {
-          updateProgress();
-          clearInterval(progressTimer);
-          return;
-        }
+      if (activated && scriptDone && readyCount >= allSegments.length) {
+        clearInterval(progressTimer);
+        return;
       }
       // Réessayer l'activation à chaque battement : une condition
       // devenue vraie sans événement TTS/tranche (couverture, cache)
