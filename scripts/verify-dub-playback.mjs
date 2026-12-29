@@ -20,7 +20,7 @@ for (const name of ["voice-text", "dub-playback"]) {
   });
   writeFileSync(join(dir, `${name}.mjs`), outputText.replace("./voice-text", "./voice-text.mjs"));
 }
-const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec } =
+const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments } =
   await import(join(dir, "dub-playback.mjs"));
 
 const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, text, speakerId });
@@ -120,5 +120,15 @@ const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, t
   assert.ok(dubBufferTargetSec(598, 1) >= 25);
   assert.ok(dubBufferTargetSec(3600, 6) <= 40);
   assert.ok(dubBufferTargetSec(3600, 6) > dubBufferTargetSec(120, 1));
+}
+// 11) Tranche fraîche remplace la fenêtre, jamais union (répétitions début)
+{
+  const oldSegs=[seg(0,10,"Ancienne variante un"),seg(10,20,"Ancienne variante deux"),seg(130,140,"Hors fenêtre")];
+  const fresh=[seg(0,12,"Nouvelle version du passage"),seg(12,22,"Suite nouvelle")];
+  const merged=replaceChunkSegments(oldSegs,fresh,0,120);
+  assert.equal(merged.length,3);
+  assert.ok(!merged.some(x=>x.text.includes("Ancienne")));
+  assert.ok(merged.some(x=>x.text==="Hors fenêtre"));
+  assert.equal(replaceChunkSegments(oldSegs,[],0,120),oldSegs);
 }
 console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-rejeu, curseur, priorité, cache v2 nettoyé)");

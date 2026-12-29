@@ -47,6 +47,7 @@ import {
   dubSegmentsCacheKey,
   playedSegmentKey,
   prioritizeSegmentIndexes,
+  replaceChunkSegments,
   segmentKey,
 } from "@/lib/viraltor/dub-playback";
 import { extendRegistryWithSegments, mergeSpeakers } from "@/lib/viraltor/speakers";
@@ -1895,7 +1896,7 @@ export function VideoWorkspaceModal({
           ? // Script partiel (cache tronqué) : régénérer uniquement les
             // tranches du trou (avec chevauchement de contexte), quota
             // gratuit préservé, au lieu de tout régénérer ou d'abandonner.
-            chunkOrder.filter((c) => (c + 1) * chunkLen > maxSegEndNow - 30)
+            chunkOrder.filter((c) => (c + 1) * chunkLen > maxSegEndNow + 5)
           : chunkOrder;
       // Génération continue jusqu'à la fin RÉELLE de la vidéo : les
       // tranches en échec (quota transitoire…) sont retentées en
@@ -2032,10 +2033,15 @@ export function VideoWorkspaceModal({
             );
             // Normalisation anti-répétition : doublons chevauchants du
             // script supprimés, ordre strict, aucun chevauchement.
-            allSegments = cleanCachedDubSegments([
-              ...allSegments,
-              ...freshSegments,
-            ]);
+            // Remplacement autoritaire de la fenêtre de tranche,
+            // jamais union avec les anciens segments (répétitions
+            // du début, Kevin 29/12).
+            allSegments = replaceChunkSegments(
+              allSegments,
+              freshSegments,
+              start,
+              end
+            );
             setDubSegments(allSegments);
             // Sauvegarde partielle continue : une bascule de langue
             // pendant la préparation réutilise tout ce qui existe déjà.

@@ -246,6 +246,30 @@ export function dubBufferTargetSec(
 }
 
 /**
+ * Fusion d'une tranche fraîche : REMPLACEMENT autoritaire de la fenêtre,
+ * jamais union. Cause des répétitions concentrées au début (Kevin 29/12,
+ * propre après ~2:18) : une tranche régénérée (cache partiel, reprise)
+ * était fusionnée en union avec les anciens segments de la même fenêtre ;
+ * les variantes reformulées/décalées survivaient au nettoyage et le même
+ * passage était lu 2-4 fois, surtout dans la première tranche. La tranche
+ * fraîche fait foi pour [windowStart, windowEnd) ; hors fenêtre, rien ne
+ * bouge. Tranche fraîche vide : on garde l'existant (échec/noSpeech ne
+ * doit pas effacer un script déjà lu).
+ */
+export function replaceChunkSegments<T extends PlaybackSegment>(
+  existing: T[],
+  fresh: T[],
+  windowStart: number,
+  windowEnd: number
+): T[] {
+  if (fresh.length === 0) return existing;
+  const kept = existing.filter(
+    (seg) => seg.endSec <= windowStart || seg.startSec >= windowEnd
+  );
+  return cleanCachedDubSegments([...kept, ...fresh]);
+}
+
+/**
  * Priorité de génération TTS : les segments proches de la position de
  * lecture d'abord (ceux qu'on va entendre tout de suite), puis le reste
  * dans l'ordre. Améliore le démarrage et les reprises sans augmenter le
