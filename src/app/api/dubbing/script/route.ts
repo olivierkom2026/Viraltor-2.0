@@ -10,7 +10,7 @@ import {
   dedupeRepeatedPhrases,
   filterGenericSegments,
   isGenericDubText,
-  isNearDuplicateText,
+  isReformulatedDuplicate,
 } from "@/lib/viraltor/voice-text";
 
 export const maxDuration = 60;
@@ -130,22 +130,60 @@ function sanitizeSpeechAlignedSegments(
     .sort((a, b) => (a.startSec as number) - (b.startSec as number));
 
   const out: DubSegment[] = [];
-  const recentTexts: string[] = [];
 
   for (let i = 0; i < sorted.length; i++) {
     const s = sorted[i];
     const text = dedupeRepeatedPhrases(
       (s.text as string).replace(/\s+/g, " ").trim()
     );
-    // Anti-répétition : même réplique ou quasi-identique à l'une des
-    // 3 précédentes (phrase générique répétée deux fois en retest)
-    if (recentTexts.some((r) => isNearDuplicateText(r, text))) continue;
-    recentTexts.push(text);
-    if (recentTexts.length > 3) recentTexts.shift();
-
-    const minStart = out.length > 0 ? out[out.length - 1].endSec : chunkStartSec;
     const rawStart = Math.round((s.startSec as number) * 10) / 10;
-    const start = Math.max(minStart, rawStart);
+    // Diarisation d'abord : la déduplication doit connaître
+    // l'intervenant réel du segment entrant.
+    const speaker = resolveSegmentSpeaker(s, registry, {
+      gender: profile.primaryGender,
+      ageGroup: profile.ageGroup,
+      tone: profile.tone,
+      pace: profile.pace,
+    });
+    // DÉDUPLICATION AUTORITAIRE dans la fenêtre (retest Kevin 29/12,
+    // HEAD afac979 : répétitions 2-4x des 2 premières minutes). Deux
+    // causes prouvées ici : (1) seuls les 3 textes précédents étaient
+    // comparés, au seuil quasi-identique — les variantes reformulées
+    // du même passage survivaient ; (2) un segment chevauchant était
+    // DÉCALÉ après le précédent (start = max(fin précédente, début
+    // réel)), fabriquant des répliques séquentielles répétées qui
+    // couvraient le temps suivant et créaient le retard. Règle : un
+    // segment n'existe qu'à son horodatage réel ; même passage
+    // reformulé à proximité temporelle = rejeté, jamais décalé.
+    const duplicate = out.some(
+      (r) =>
+        rawStart - r.startSec < 45 &&
+        rawStart - r.endSec < 30 &&
+        rawStart >= r.startSec - 2.5 &&
+        isReformulatedDuplicate(r.text, text)
+    );
+    if (duplicate) continue;
+    const prev = out[out.length - 1];
+    if (prev && rawStart < prev.endSec - 0.5) {
+      const overlap = prev.endSec - rawStart;
+      const shorter = Math.min(
+        prev.endSec - prev.startSec,
+        (typeof s.endSec === "number" ? s.endSec : rawStart + 9) - rawStart
+      );
+      // Chevauchement franc même intervenant, ou texte reformulé :
+      // même passage décrit deux fois, rejeté (jamais sérialisé).
+      if (
+        overlap / Math.max(1, shorter) > 0.25 &&
+        (prev.speakerId === speaker.id ||
+          isReformulatedDuplicate(prev.text, text, 0.5))
+      ) {
+        continue;
+      }
+      // Interruption réelle d'un autre intervenant, texte distinct :
+      // conservée à son horodatage réel, fin du précédent bornée.
+      prev.endSec = Math.max(prev.startSec + 0.5, rawStart);
+    }
+    const start = rawStart;
     if (start >= chunkEndSec - 0.5) break;
 
     const nextStart =
@@ -164,15 +202,6 @@ function sanitizeSpeechAlignedSegments(
     if (end > chunkEndSec) end = chunkEndSec;
     if (end <= start + 1) continue;
 
-    // Diarisation : chaque réplique est rattachée à un intervenant stable.
-    // Le registre est enrichi au fil des tranches (nouvelle voix = nouvel id,
-    // voix connue qui réapparaît = même id, donc même voix doublée).
-    const speaker = resolveSegmentSpeaker(s, registry, {
-      gender: profile.primaryGender,
-      ageGroup: profile.ageGroup,
-      tone: profile.tone,
-      pace: profile.pace,
-    });
     out.push({
       startSec: start,
       endSec: end,
