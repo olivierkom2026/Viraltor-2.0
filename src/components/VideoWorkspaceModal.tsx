@@ -819,21 +819,40 @@ export function VideoWorkspaceModal({
         if (audioElRef.current && !audioElRef.current.paused) {
           audioElRef.current.pause();
         }
-        // Reprise alignée dès que la réplique attendue est prête.
+        // Reprise alignée dès que la réplique attendue est prête ET
+        // que le script couvre jusqu'à elle (ou est terminé) : sans
+        // cette couverture, reprendre rejouerait l'original seul dans
+        // un trou non encore analysé, en oscillation pause/lecture
+        // (retest Kevin 29/12 : anglais seul ~2 min après démarrage).
         if (bufferingRef.current) {
           const nextSeg = dubSegments.find(
             (seg) => seg.endSec > curTime && !playedSegsRef.current.has(playedSegmentKey(seg))
           );
-          if (
+          const coveredToNext =
             !nextSeg ||
-            audioCacheRef.current.has(segmentAudioCacheKey(nextSeg)) ||
-            // Audio définitivement en échec : reprendre et sauter la
-            // réplique plutôt que rester en pause de recalage pour
-            // toujours (qualité d'abord, mais jamais de blocage).
-            failedAudioRef.current.has(segmentAudioCacheKey(nextSeg))
+            dubScriptDoneRef.current ||
+            nextSeg.startSec <= curTime + 4 ||
+            coveredRangesRef.current.some(
+              (r) => r.start <= curTime + 1 && r.end >= nextSeg.startSec - 1
+            );
+          if (
+            coveredToNext &&
+            (!nextSeg ||
+              audioCacheRef.current.has(segmentAudioCacheKey(nextSeg)) ||
+              // Audio définitivement en échec : reprendre et sauter la
+              // réplique plutôt que rester en pause de recalage pour
+              // toujours (qualité d'abord, mais jamais de blocage).
+              failedAudioRef.current.has(segmentAudioCacheKey(nextSeg)))
           ) {
             bufferingRef.current = false;
             setDubPreparingMore(false);
+            // Reprise sur le DÉBUT de la réplique si la pause a
+            // dépassé son timecode : jamais une réplique jouée en
+            // retard ni tronquée (répétition/décalage perçus).
+            if (nextSeg && curTime > nextSeg.startSec + 0.5) {
+              try { player.seekTo(nextSeg.startSec, true); } catch { /* ignore */ }
+              lastTimeRef.current = nextSeg.startSec;
+            }
             try { player.playVideo(); } catch { /* ignore */ }
           }
         }
@@ -1375,15 +1394,18 @@ export function VideoWorkspaceModal({
       void coverageSec;
       const enough = firstReadyIdx !== -1;
       if (!enough) return;
-      // Trou de script avant le premier segment non confirmé comme
-      // silence : attendre la tranche plutôt que jouer l'original seul.
-      const firstSeg = allSegments[firstIdx];
-      if (!scriptDone && firstSeg.startSec > startPos + 20) {
-        const covered = coveredRangesRef.current.some(
-          (r) => r.start <= startPos + 1 && r.end >= firstSeg.startSec - 1
-        );
-        if (!covered) return;
-      }
+      // JAMAIS attendre tout le script pour démarrer (retest Kevin
+      // 29/12 : préparation jusqu'à la tranche 5/5, 9 segments prêts,
+      // puis anglais seul ~2 min). L'ancienne garde « trou de script »
+      // bloquait l'activation jusqu'à scriptDone quand le premier
+      // segment commençait > 20 s après la position sans couverture
+      // depuis la position (tranche initiale sans segment exploitable).
+      // On active dès la première réplique prête, à la position exacte
+      // de lancement ; si un trou non couvert arrive, la pause de
+      // recalage annoncée de la boucle de lecture prend le relais
+      // (jamais l'original seul en retard), puis reprise alignée sur
+      // le début de la réplique attendue. Mécanique commune à toutes
+      // les langues.
       activated = true;
       // Ref synchrone AVANT playVideo : le watchdog (250 ms) lisait
       // dubActiveRef encore faux (effet React en retard) et remettait
@@ -1408,7 +1430,11 @@ export function VideoWorkspaceModal({
       }
       applyDucking();
       try {
-        if (startPos > 1) ytPlayerRef.current?.seekTo(startPos, true);
+        // Position EXACTE de lancement, toujours : si le lecteur a
+        // dérivé pendant la préparation, les premières répliques
+        // prêtes doivent être jouées à leur timecode, pas sautées
+        // ni jouées en retard sur l'image.
+        ytPlayerRef.current?.seekTo(startPos, true);
         applyDucking();
         ytPlayerRef.current?.playVideo();
         setTimeout(() => applyDucking(), 300);
