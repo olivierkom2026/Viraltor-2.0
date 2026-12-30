@@ -38,19 +38,38 @@ export function AuthModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  // Le provider Google doit d'abord être activé dans Supabase Dashboard
-  // (Authentication → Providers → Google). Tant qu'il ne l'est pas,
-  // Supabase renvoie une page JSON brute « Unsupported provider ».
-  // On n'envoie donc l'utilisateur vers Google que si le déploiement
-  // déclare explicitement le provider activé.
-  const googleEnabled =
-    process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED === "true";
+  // Détection en direct côté Supabase (/auth/v1/settings) : dès que Google
+  // est activé dans Supabase Dashboard, le bouton s'active instantanément
+  // sans redéploiement Vercel.
+  const [googleEnabled, setGoogleEnabled] = useState<boolean>(
+    process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED === "true"
+  );
   const googleDisabledMsg =
     uiLang === "fr"
-      ? "La connexion Google n'est pas encore activée sur Viraltor. Connecte-toi avec ton e-mail et ton mot de passe, ou crée un compte — c'est gratuit."
+      ? "La connexion Google n'est pas encore activée dans Supabase (Authentication → Providers → Google). Connecte-toi avec ton e-mail et mot de passe ou active Google dans Supabase."
       : uiLang === "es"
-        ? "El inicio de sesión con Google aún no está activado en Viraltor. Inicia sesión con tu correo electrónico y contraseña, o crea una cuenta: es gratis."
-        : "Google sign-in is not enabled yet on Viraltor. Sign in with your email and password, or create an account — it's free.";
+        ? "El inicio de sesión con Google aún no está activado en Supabase (Authentication → Providers → Google). Usa tu correo y contraseña o actívalo en Supabase."
+        : "Google sign-in is not enabled yet in Supabase (Authentication → Providers → Google). Sign in with email and password or enable Google in Supabase.";
+
+  useEffect(() => {
+    if (!open || !configured) return;
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!url || !key) return;
+    let cancelled = false;
+    fetch(`${url}/auth/v1/settings`, { headers: { apikey: key } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.external) return;
+        setGoogleEnabled(Boolean(json.external.google));
+      })
+      .catch(() => {
+        // ignore network hiccup, keep default
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, configured]);
 
   // Retour navigateur (bfcache / bouton retour après OAuth) : ne jamais
   // laisser le spinner bloqué avec les boutons désactivés indéfiniment.
@@ -92,12 +111,16 @@ export function AuthModal({
         if (err) throw err;
         onClose();
       } else if (mode === "signup") {
+        const callbackUrl =
+          typeof window !== "undefined"
+            ? `${window.location.origin}/auth/callback`
+            : undefined;
         const { data, error: err } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
             data: { full_name: fullName.trim() || email.trim().split("@")[0] },
-            emailRedirectTo: typeof window !== "undefined" ? window.location.origin : undefined,
+            emailRedirectTo: callbackUrl,
           },
         });
         if (err) throw err;
@@ -107,14 +130,45 @@ export function AuthModal({
           setSuccess(d.checkEmailSignUp);
         }
       } else {
+        const callbackUrl =
+          typeof window !== "undefined"
+            ? `${window.location.origin}/auth/callback`
+            : undefined;
         const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-          redirectTo: typeof window !== "undefined" ? window.location.origin : undefined,
+          redirectTo: callbackUrl,
         });
         if (err) throw err;
         setSuccess(d.checkEmailReset);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : d.genericError);
+      const raw = err instanceof Error ? err.message : "";
+      if (/invalid login credentials/i.test(raw)) {
+        setError(
+          uiLang === "fr"
+            ? "E-mail ou mot de passe incorrect. Si tu n'as pas encore de compte, clique sur « Inscription »."
+            : "Invalid email or password. If you don't have an account yet, switch to Sign up."
+        );
+      } else if (/email not confirmed/i.test(raw)) {
+        setError(
+          uiLang === "fr"
+            ? "Ton adresse e-mail n'est pas encore confirmée. Vérifie ta boîte de réception (ou tes spams) et clique sur le lien de confirmation."
+            : "Your email address is not confirmed yet. Check your inbox (or spam) and click the confirmation link."
+        );
+      } else if (/user already registered/i.test(raw)) {
+        setError(
+          uiLang === "fr"
+            ? "Un compte existe déjà avec cet e-mail. Passe sur l'onglet « Connexion »."
+            : "An account already exists with this email. Switch to Sign in."
+        );
+      } else if (/rate limit|over_email_send_rate_limit/i.test(raw)) {
+        setError(
+          uiLang === "fr"
+            ? "Limite d'envoi d'e-mails atteinte temporairement. Patiente quelques minutes ou désactive la confirmation e-mail dans Supabase."
+            : "Email rate limit reached temporarily. Please wait a few minutes."
+        );
+      } else {
+        setError(raw || d.genericError);
+      }
     } finally {
       setLoading(false);
     }
@@ -133,10 +187,17 @@ export function AuthModal({
     }
     setLoading(true);
     try {
+      const callbackUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/auth/callback`
+          : undefined;
       const { error: err } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: typeof window !== "undefined" ? window.location.origin : undefined,
+          redirectTo: callbackUrl,
+          queryParams: {
+            prompt: "select_account",
+          },
         },
       });
       if (err) throw err;
