@@ -72,6 +72,12 @@ import {
   shouldRestartSynchronizedStart,
   synchronizedAudioStartSec,
   playbackProgressPct,
+  resumePositionSec,
+  dubSampleRate,
+  segmentGain,
+  fadeDurationSec,
+  applySoftLimiter,
+  driftCorrection,
   type SilenceRange,
 } from "@/lib/viraltor/dub-pipeline";
 import {
@@ -394,6 +400,11 @@ export function VideoWorkspaceModal({
   // puis réactiver dans la même langue réutilise immédiatement la
   // piste, sans recharger ni régénérer ; replay = même piste réarmée.
   const assembledTracksByLangRef = useRef<Map<string, AssembledDubTrack>>(new Map());
+  // Position de reprise par langue (Olivier 31/12) : désactiver puis
+  // réactiver dans la même langue reprend exactement où l'utilisateur
+  // s'était arrêté, piste en cache sans rechargement. Fin de vidéo =
+  // zéro (replay). Premier lancement et replay explicite = zéro.
+  const resumeDubPositionByLangRef = useRef<Map<string, number>>(new Map());
   // Identité de l'UNIQUE élément audio de la piste assemblée : comparer
   // audio.src à l'URL blob créait parfois un second élément sans tuer
   // le premier (chevauchement parasite, Kevin 31/12).
@@ -702,7 +713,21 @@ export function VideoWorkspaceModal({
     } catch { /* ignore */ }
   }
 
-  function stopDubbing(unmuteOriginal = true) {
+  function stopDubbing(unmuteOriginal = true, preserveResumePosition = false) {
+    // Capture AVANT tout arrêt : position réelle du lecteur pour la
+    // reprise même langue (désactivation volontaire uniquement).
+    let resumePos = 0;
+    if (preserveResumePosition && dubActiveRef.current && assembledTrackRef.current) {
+      try {
+        resumePos = resumePositionSec({
+          playerState: ytPlayerRef.current?.getPlayerState() ?? -1,
+          playerTimeSec: ytPlayerRef.current?.getCurrentTime() ?? Number.NaN,
+          durationSec:
+            ytPlayerRef.current?.getDuration?.() || assembledTrackRef.current.totalSec,
+        });
+      } catch { resumePos = 0; }
+      resumeDubPositionByLangRef.current.set(assembledTrackRef.current.lang, resumePos);
+    }
     // Annule toute poignée de démarrage en cours : une activation
     // asynchrone périmée ne doit jamais relancer la piste après arrêt.
     dubActivationGenRef.current += 1;
@@ -723,7 +748,15 @@ export function VideoWorkspaceModal({
     setDubActive(false);
     setDubLoading(false);
     setDubPreparingMore(false);
-    setDubProgress(0);
+    setDubProgress(
+      preserveResumePosition && assembledTrackRef.current
+        ? playbackProgressPct({
+            playerState: 2,
+            currentTimeSec: resumePos,
+            durationSec: assembledTrackRef.current.totalSec,
+          })
+        : 0
+    );
     setDubStatusText("");
     setCurrentCaption("");
     currentSegIdxRef.current = -1;
@@ -733,14 +766,16 @@ export function VideoWorkspaceModal({
         lastPlayedEndRef.current = Number.NEGATIVE_INFINITY;
     isSwitchingSegRef.current = false;
     bufferingRef.current = false;
-    lastTimeRef.current = 0;
+    lastTimeRef.current = preserveResumePosition ? resumePos : 0;
     if (audioElRef.current) {
-      // Pause + recalage à zéro : la réactivation même langue repart de
-      // la même piste exacte depuis zéro, sans fragment de l'ancienne
-      // position en chevauchement (Kevin 31/12).
+      // Pause + recalage à la position de reprise (zéro si fin de
+      // vidéo / arrêt non volontaire) : la réactivation même langue
+      // repart de la même piste exacte à cette position, sans fragment
+      // parasite en chevauchement (Kevin 31/12).
       try {
         audioElRef.current.pause();
-        audioElRef.current.currentTime = 0;
+        audioElRef.current.playbackRate = 1;
+        audioElRef.current.currentTime = preserveResumePosition ? resumePos : 0;
       } catch { /* ignore */ }
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -930,7 +965,9 @@ export function VideoWorkspaceModal({
     profile: SpeakerProfile | null,
     totalSec: number
   ): Promise<string | null> {
-    const sampleRate = totalSec > 3600 ? 12000 : totalSec > 1800 ? 16000 : 24000;
+    // 24 kHz constant, lecture = export, même vidéo longue (Olivier :
+    // voix étouffée à 16/12 kHz sur les longues vidéos).
+    const sampleRate = dubSampleRate(totalSec);
     const offline = new OfflineAudioContext(
       1,
       Math.ceil(totalSec * sampleRate),
@@ -947,12 +984,40 @@ export function VideoWorkspaceModal({
           const buf = await decodeCtx.decodeAudioData(await res.arrayBuffer());
           const source = offline.createBufferSource();
           source.buffer = buf;
-          source.playbackRate.value = measuredPlacement(
+          const placement = measuredPlacement(
             buf.duration,
             seg.endSec - seg.startSec
-          ).rate;
-          source.connect(offline.destination);
-          source.start(Math.max(0, seg.startSec));
+          );
+          source.playbackRate.value = placement.rate;
+          // Normalisation par réplique (Edge/Gemini niveaux différents)
+          // + fondus anti-clic aux frontières.
+          const ch = buf.getChannelData(0);
+          let sumSq = 0;
+          let peak = 0;
+          for (let i = 0; i < ch.length; i++) {
+            sumSq += ch[i] * ch[i];
+            const a = Math.abs(ch[i]);
+            if (a > peak) peak = a;
+          }
+          const rms = ch.length ? Math.sqrt(sumSq / ch.length) : 0;
+          const gainValue = segmentGain(rms, peak);
+          const segGain = offline.createGain();
+          const startAt = Math.max(0, seg.startSec);
+          const fade = fadeDurationSec(placement.placedSec);
+          if (fade > 0 && placement.placedSec > fade * 2) {
+            segGain.gain.setValueAtTime(0, startAt);
+            segGain.gain.linearRampToValueAtTime(gainValue, startAt + fade);
+            segGain.gain.setValueAtTime(
+              gainValue,
+              startAt + placement.placedSec - fade
+            );
+            segGain.gain.linearRampToValueAtTime(0, startAt + placement.placedSec);
+          } else {
+            segGain.gain.value = gainValue;
+          }
+          source.connect(segGain);
+          segGain.connect(offline.destination);
+          source.start(startAt);
           placed += 1;
         } catch { /* segment illisible : silence, pas de blocage */ }
       }
@@ -963,7 +1028,11 @@ export function VideoWorkspaceModal({
     // piste, pas de 100 %, pas de silence inventé à la place de parole.
     if (placed !== segments.length) return null;
     const rendered = await offline.startRendering();
-    const wav = encodeWavPcm16(rendered.getChannelData(0), sampleRate);
+    // Limiteur doux : chevauchements dialogue rapide sans écrêtage.
+    const wav = encodeWavPcm16(
+      applySoftLimiter(rendered.getChannelData(0)),
+      sampleRate
+    );
     const blob = new Blob([wav.buffer as ArrayBuffer], { type: "audio/wav" });
     return URL.createObjectURL(blob);
   }
@@ -1074,15 +1143,29 @@ export function VideoWorkspaceModal({
         return;
       }
       if (state === 1) {
-        if (Math.abs(audio.currentTime - curTime) > 0.35) {
-          try { audio.currentTime = curTime; } catch { /* ignore */ }
-        }
+        // Dérive douce : micro-vitesse bornée avant tout seek, seek
+        // franc seulement en grand écart (saut audible évité).
+        const corr = driftCorrection(audio.currentTime, curTime);
+        try {
+          if (corr.action === "seek") {
+            audio.currentTime = curTime;
+            audio.playbackRate = 1;
+          } else {
+            audio.playbackRate = corr.rate;
+          }
+          const withPitch = audio as HTMLAudioElement & {
+            preservesPitch?: boolean;
+          };
+          if ("preservesPitch" in withPitch) withPitch.preservesPitch = true;
+        } catch { /* ignore */ }
         if (audio.paused) audio.play().catch(() => {});
       } else {
         if (!audio.paused) audio.pause();
-        // Fin de vidéo : 100 % (ci-dessus) et piste réarmée à zéro en
-        // pause pour le replay, même résultat à chaque lecture.
+        try { audio.playbackRate = 1; } catch { /* ignore */ }
+        // Fin de vidéo : 100 % (ci-dessus), reprise effacée et piste
+        // réarmée à zéro en pause pour le replay, même résultat.
         if (state === 0) {
+          resumeDubPositionByLangRef.current.set(track.lang, 0);
           try { audio.currentTime = 0; } catch { /* ignore */ }
         }
       }
@@ -1141,6 +1224,7 @@ export function VideoWorkspaceModal({
     liveAudioRef.current.clear();
     liveAudioRef.current.add(audio);
     audio.volume = dubVolumeRef.current / 100;
+    try { audio.playbackRate = 1; } catch { /* ignore */ }
     pendingDubStartRef.current = { targetSec: pos, generation };
 
     const playerStateTime = () => {
@@ -1274,10 +1358,17 @@ export function VideoWorkspaceModal({
 
   async function toggleSynchronizedDubbing() {
     if (dubActive) {
-      stopDubbing(true);
+      // Désactivation volontaire : position conservée par langue.
+      stopDubbing(true, true);
       return;
     }
-    await startDubbing(dubLang, 0);
+    // Réactivation même langue : reprise à la position conservée,
+    // piste en cache sans rechargement ; sinon départ du début.
+    await startDubbing(
+      dubLang,
+      0,
+      resumeDubPositionByLangRef.current.get(dubLang)
+    );
   }
 
   /**
@@ -2925,17 +3016,45 @@ export function VideoWorkspaceModal({
           const audioBuffer = await decodeCtx.decodeAudioData(await res.arrayBuffer());
           const source = offline.createBufferSource();
           source.buffer = audioBuffer;
-          source.playbackRate.value =
+          const rate =
             calibratedRateRef.current.get(dubAudioCacheKey(video.videoId, dubLang, segmentKey(seg), "rate")) ??
             exportPlaybackRate(audioBuffer.duration, seg.endSec - seg.startSec);
-          source.connect(gain);
-          source.start(Math.max(0, seg.startSec));
+          source.playbackRate.value = rate;
+          // Même normalisation + fondus que la piste lue.
+          const ch = audioBuffer.getChannelData(0);
+          let sumSq = 0;
+          let peak = 0;
+          for (let i = 0; i < ch.length; i++) {
+            sumSq += ch[i] * ch[i];
+            const a = Math.abs(ch[i]);
+            if (a > peak) peak = a;
+          }
+          const rms = ch.length ? Math.sqrt(sumSq / ch.length) : 0;
+          const gainValue = segmentGain(rms, peak);
+          const segGain = offline.createGain();
+          const startAt = Math.max(0, seg.startSec);
+          const placedSec = rate > 0 ? audioBuffer.duration / rate : audioBuffer.duration;
+          const fade = fadeDurationSec(placedSec);
+          if (fade > 0 && placedSec > fade * 2) {
+            segGain.gain.setValueAtTime(0, startAt);
+            segGain.gain.linearRampToValueAtTime(gainValue, startAt + fade);
+            segGain.gain.setValueAtTime(gainValue, startAt + placedSec - fade);
+            segGain.gain.linearRampToValueAtTime(0, startAt + placedSec);
+          } else {
+            segGain.gain.value = gainValue;
+          }
+          source.connect(segGain);
+          segGain.connect(gain);
+          source.start(startAt);
         }
       } finally {
         void decodeCtx.close().catch(() => {});
       }
       const rendered = await offline.startRendering();
-      const wav = encodeWavPcm16(rendered.getChannelData(0), sampleRate);
+      const wav = encodeWavPcm16(
+        applySoftLimiter(rendered.getChannelData(0)),
+        sampleRate
+      );
       const blob = new Blob([wav.buffer as ArrayBuffer], { type: "audio/wav" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
