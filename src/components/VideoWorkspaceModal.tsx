@@ -63,7 +63,10 @@ import {
   measuredPlacement,
   pipelineProgressPct,
   realDurationSec,
+  scriptWindowTimeoutMs,
   speechCoverageHoles,
+  splitSpeechHoleWindows,
+  startFailFast,
   type SilenceRange,
 } from "@/lib/viraltor/dub-pipeline";
 import {
@@ -767,6 +770,10 @@ export function VideoWorkspaceModal({
             : d.dubErrorMsg;
   }
   function showDubError(message: string, lang: string) {
+    // État cohérent (Kevin 31/12, figé 0 %) : un message « Réessaie »
+    // ferme toujours la préparation, Réessayer visible et actif.
+    setDubLoading(false);
+    setDubPreparingMore(false);
     setDubErrorLang(lang);
     setDubError(message);
   }
@@ -1844,8 +1851,8 @@ export function VideoWorkspaceModal({
       const makeHoleWindows = (): ChunkWindow[] => {
         const windows: ChunkWindow[] = [];
         for (const hole of speechCoverageHoles(allSegments, totalSec, verifiedSilenceRanges)) {
-          for (let hs = hole.start; hs < hole.end; hs += 60) {
-            const he = Math.min(hole.end, hs + 60);
+          // Tête 30 s max, autres trous 60 s (splitSpeechHoleWindows).
+          for (const { start: hs, end: he } of splitSpeechHoleWindows(hole)) {
             const key = `${hs.toFixed(1)}-${he.toFixed(1)}`;
             const attempts = holeAttempts.get(key) ?? 0;
             if (attempts >= 2) continue;
@@ -1939,7 +1946,7 @@ export function VideoWorkspaceModal({
             res = await fetch("/api/dubbing/script", {
               method: "POST",
               // Timeout client : jamais une préparation figée sans fin.
-              signal: AbortSignal.timeout(win.focusStart ? 60000 : 70000),
+              signal: AbortSignal.timeout(scriptWindowTimeoutMs(win.focusStart)),
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 videoId: video.videoId,
@@ -2098,19 +2105,25 @@ export function VideoWorkspaceModal({
           !activated &&
           !quotaTerminal &&
           chunkWindows.some((w) => w.focusStart) &&
-          allSegments.length > 0 &&
-          startCoverageHoleSec(
-            allSegments,
-            startPos,
-            dubBufferTargetSec(
-              totalSec,
-              detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
-            )
-          ) > 0 &&
-          // seulement si la fenêtre de démarrage n'est pas en échec
-          // réseau/quota transitoire (sinon les rounds la retentent)
-          !stillFailed.some((w) => w.focusStart)
+          (startFailFast({
+            focusWindowTried: true,
+            focusWindowStillFailed: stillFailed.some((w) => w.focusStart),
+            failureReason: lastDubFailureRef.current,
+          }) ||
+            (allSegments.length > 0 &&
+              startCoverageHoleSec(
+                allSegments,
+                startPos,
+                dubBufferTargetSec(
+                  totalSec,
+                  detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+                )
+              ) > 0 &&
+              !stillFailed.some((w) => w.focusStart)))
         ) {
+          // Budget début épuisé (2 essais bornés) : échec rapide
+          // honnête, jamais 6 rounds aveugles figés à 0 % (Kevin
+          // 31/12). Seule une limite par minute prouvée retente.
           startHoleFailed = true;
           throw new Error(getDict(lang).dubStartCoverageMsg);
         }

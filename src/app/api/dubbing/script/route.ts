@@ -366,8 +366,14 @@ ANALYSE CIBLÉE DU DÉBUT (second essai, le premier a sauté le début) :
       youtubeUrl,
       jsonMode: true,
       temperature: targetedRetry ? 0.2 : 0.05,
-      maxTokens: focusStart ? 1600 : 3200,
-      timeoutMs: focusStart ? 25000 : attempt === 0 ? 40000 : 18000,
+      // Dimensionnés à la fenêtre réelle : tête 30 s = 1600 tokens
+      // suffisent ; fenêtre plus large = budget proportionnel, jamais
+      // JSON tronqué. Timeouts tenant dans maxDuration=60 s.
+      maxTokens: Math.min(
+        3200,
+        Math.max(1600, Math.round((chunkEndSec - chunkStartSec) * 55))
+      ),
+      timeoutMs: focusStart ? 25000 : attempt === 0 ? 35000 : 18000,
       requireWatchedVideo: true,
     });
 
