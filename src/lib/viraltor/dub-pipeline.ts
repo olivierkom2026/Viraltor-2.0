@@ -192,6 +192,41 @@ export function dubErrorStateCoherent(args: {
   };
 }
 
+/**
+ * Clipping natif Gemini par fenêtre d'analyse : le modèle ne voit que
+ * la tranche demandée (videoMetadata start/endOffset sur la Part
+ * fileData). Sans clipping, la fenêtre n'existait que dans le prompt
+ * et le modèle lite, recevant la vidéo entière, sautait le début
+ * (Kevin 31/12 : début non analysé malgré fenêtre 0-30 s).
+ */
+export function geminiVideoClip(
+  startSec: number,
+  endSec: number
+): { startOffset: string; endOffset: string } | null {
+  const start = Math.max(0, Math.floor(startSec));
+  const end = Math.max(start + 1, Math.ceil(endSec));
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return { startOffset: `${start}s`, endOffset: `${end}s` };
+}
+
+/**
+ * Échec de la fenêtre de tête = terminal IMMÉDIAT (Kevin 31/12 :
+ * message début non analysé en <45 s puis préparation figée à 13 %
+ * cinq minutes, aucun Réessayer actif). Évalué dès la fenêtre de tête
+ * terminée, jamais en fin de round après toutes les tranches.
+ * Seule une limite par minute prouvée retente dans le round.
+ */
+export function headWindowTerminal(args: {
+  isHeadWindow: boolean;
+  headHoleSec: number;
+  windowFailed: boolean;
+  failureReason: string | null;
+}): boolean {
+  if (!args.isHeadWindow) return false;
+  if (args.failureReason === "rate_limit_minute") return false;
+  return args.windowFailed || args.headHoleSec > 10;
+}
+
 export function isSpeechCoverageComplete(
   segments: PipelineSegment[],
   totalSec: number,

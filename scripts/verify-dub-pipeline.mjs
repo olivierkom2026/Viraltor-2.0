@@ -13,7 +13,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
 writeFileSync(join(dir, "dub-pipeline.mjs"), outputText);
-const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec, splitSpeechHoleWindows, startFailFast, scriptWindowTimeoutMs, dubErrorStateCoherent } =
+const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec, splitSpeechHoleWindows, startFailFast, scriptWindowTimeoutMs, dubErrorStateCoherent, geminiVideoClip, headWindowTerminal } =
   await import(join(dir, "dub-pipeline.mjs"));
 
 const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, speakerId: "S1", ...extra });
@@ -125,5 +125,15 @@ const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, s
   assert.ok(scriptWindowTimeoutMs(true) <= 55000);
   assert.deepEqual(dubErrorStateCoherent({ hasError: true, loading: false }), { showRetry: true, showPreparing: false });
   assert.deepEqual(dubErrorStateCoherent({ hasError: false, loading: true }), { showRetry: false, showPreparing: true });
+}
+// Clipping Gemini par fenêtre + échec tête terminal immédiat
+{
+  assert.deepEqual(geminiVideoClip(0, 30), { startOffset: "0s", endOffset: "30s" });
+  assert.deepEqual(geminiVideoClip(120.4, 239.6), { startOffset: "120s", endOffset: "240s" });
+  assert.equal(headWindowTerminal({ isHeadWindow: true, headHoleSec: 75, windowFailed: false, failureReason: null }), true);
+  assert.equal(headWindowTerminal({ isHeadWindow: true, headHoleSec: 0, windowFailed: true, failureReason: "network" }), true);
+  assert.equal(headWindowTerminal({ isHeadWindow: true, headHoleSec: 75, windowFailed: true, failureReason: "rate_limit_minute" }), false);
+  assert.equal(headWindowTerminal({ isHeadWindow: false, headHoleSec: 75, windowFailed: true, failureReason: "network" }), false);
+  assert.equal(headWindowTerminal({ isHeadWindow: true, headHoleSec: 2, windowFailed: false, failureReason: null }), false);
 }
 console.log("verify-dub-pipeline OK");
