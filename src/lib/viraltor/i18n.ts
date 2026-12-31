@@ -20,6 +20,7 @@ export type ViraltorDict = {
   loadingTitle: string;
   loadingSub: string;
   resultsCountLabel: string;
+  linkNotFound: string;
   scannedQueriesLabel: string;
   sortLabel: string;
   sortScore: string;
@@ -174,6 +175,7 @@ const FR: ViraltorDict = {
   loadingTitle: "Viraltor scanne YouTube dans les 12 langues du monde…",
   loadingSub: "Traduction 12 langues · Calcul vues/période · Ratio likes/dislikes · Analyse IA des commentaires",
   resultsCountLabel: "meilleures solutions mondiales pour",
+  linkNotFound: "Vidéo introuvable pour ce lien : elle est peut-être privée, supprimée ou le lien est incorrect.",
   scannedQueriesLabel: "Langues scannées en parallèle :",
   sortLabel: "Trier :",
   sortScore: "Score Viraltor (Global)",
@@ -337,6 +339,7 @@ const EN: ViraltorDict = {
   loadingTitle: "Viraltor is scanning YouTube across 12 global languages…",
   loadingSub: "12-language translation · Views/period velocity · Like/dislike ratio · AI comment analysis",
   resultsCountLabel: "top global solutions for",
+  linkNotFound: "Video not found for this link: it may be private, deleted, or the link is incorrect.",
   scannedQueriesLabel: "Languages scanned in parallel:",
   sortLabel: "Sort:",
   sortScore: "Viraltor Score (Global)",
@@ -500,6 +503,7 @@ const ES: ViraltorDict = {
   loadingTitle: "Viraltor está analizando YouTube en 12 idiomas del mundo…",
   loadingSub: "Traducción 12 idiomas · Velocidad vistas/período · Likes/dislikes · Sentimiento IA",
   resultsCountLabel: "mejores soluciones mundiales para",
+  linkNotFound: "Video no encontrado para este enlace: puede ser privado, estar eliminado o el enlace es incorrecto.",
   scannedQueriesLabel: "Idiomas analizados en paralelo:",
   sortLabel: "Ordenar:",
   sortScore: "Puntuación Viraltor",
@@ -663,6 +667,7 @@ const PT: ViraltorDict = {
   loadingTitle: "O Viraltor está analisando o YouTube em 12 idiomas…",
   loadingSub: "Tradução 12 idiomas · Velocidade views/período · Likes/dislikes · Sentimento IA",
   resultsCountLabel: "melhores soluções mundiais para",
+  linkNotFound: "Vídeo não encontrado para este link: pode ser privado, excluído ou o link está incorreto.",
   scannedQueriesLabel: "Idiomas analisados em paralelo:",
   sortLabel: "Ordenar:",
   sortScore: "Nota Viraltor (Global)",
@@ -826,6 +831,7 @@ const DE: ViraltorDict = {
   loadingTitle: "Viraltor durchsucht YouTube in 12 Weltsprachen…",
   loadingSub: "12-Sprachen-Übersetzung · Aufrufe/Zeit · Like/Dislike-Verhältnis · KI-Kommentaranalyse",
   resultsCountLabel: "beste globale Lösungen für",
+  linkNotFound: "Video zu diesem Link nicht gefunden: Es ist möglicherweise privat, gelöscht oder der Link ist falsch.",
   scannedQueriesLabel: "Parallel gescannte Sprachen:",
   sortLabel: "Sortieren:",
   sortScore: "Viraltor-Score (Global)",
@@ -989,6 +995,7 @@ const IT: ViraltorDict = {
   loadingTitle: "Viraltor sta analizzando YouTube in 12 lingue…",
   loadingSub: "Traduzione 12 lingue · Velocità · Rapporto like/dislike · Analisi IA commenti",
   resultsCountLabel: "migliori soluzioni mondiali per",
+  linkNotFound: "Video non trovato per questo link: potrebbe essere privato, eliminato o il link è errato.",
   scannedQueriesLabel: "Lingue analizzate in parallelo:",
   sortLabel: "Ordina:",
   sortScore: "Punteggio Viraltor",
@@ -1152,6 +1159,7 @@ const AR: ViraltorDict = {
   loadingTitle: "يقوم Viraltor بمسح يوتيوب بـ 12 لغة عالمية…",
   loadingSub: "ترجمة 12 لغة · حساب سرعة المشاهدات · نسبة الإعجاب · تحليل التعليقات بالذكاء الاصطناعي",
   resultsCountLabel: "أفضل الحلول العالمية لـ",
+  linkNotFound: "لم يتم العثور على فيديو لهذا الرابط: قد يكون خاصًا أو محذوفًا أو الرابط غير صحيح.",
   scannedQueriesLabel: "اللغات التي تم فحصها بالتوازي:",
   sortLabel: "ترتيب:",
   sortScore: "تقييم Viraltor (العالمي)",
@@ -1315,6 +1323,7 @@ const HI: ViraltorDict = {
   loadingTitle: "Viraltor 12 वैश्विक भाषाओं में YouTube स्कैन कर रहा है…",
   loadingSub: "12-भाषा अनुवाद · व्यूज/अवधि गति · लाइक अनुपात · AI कमेंट विश्लेषण",
   resultsCountLabel: "शीर्ष वैश्विक समाधान:",
+  linkNotFound: "इस लिंक के लिए वीडियो नहीं मिला: यह निजी, हटाया गया हो सकता है या लिंक गलत है।",
   scannedQueriesLabel: "एक साथ स्कैन की गई भाषाएं:",
   sortLabel: "क्रम:",
   sortScore: "Viraltor स्कोर (ग्लोबल)",
@@ -1478,6 +1487,7 @@ const ZH: ViraltorDict = {
   loadingTitle: "Viraltor 正在并行扫描全球 12 种语言的 YouTube…",
   loadingSub: "12种语言翻译 · 播放增速计算 · 点赞/点踩比例 · AI 评论情感分析",
   resultsCountLabel: "个全球最佳方案，搜索词：",
+  linkNotFound: "此链接找不到视频：它可能为私密、已被删除，或链接不正确。",
   scannedQueriesLabel: "并行扫描的语言：",
   sortLabel: "排序：",
   sortScore: "Viraltor 综合评分",
@@ -1641,6 +1651,7 @@ const JA: ViraltorDict = {
   loadingTitle: "Viraltorが世界12言語のYouTubeを分析中…",
   loadingSub: "12言語翻訳 · 再生速度 · 高評価率 · AIコメント感情分析",
   resultsCountLabel: "件の世界トップ解決策：",
+  linkNotFound: "このリンクの動画が見つかりません：非公開、削除済み、またはリンクが正しくない可能性があります。",
   scannedQueriesLabel: "並列スキャンした言語：",
   sortLabel: "並び替え:",
   sortScore: "Viraltorスコア（総合）",
@@ -1804,6 +1815,7 @@ const KO: ViraltorDict = {
   loadingTitle: "Viraltor가 전 세계 12개 언어의 YouTube를 분석 중입니다…",
   loadingSub: "12개 언어 번역 · 조회 속도 계산 · 좋아요 비율 · AI 댓글 감성 분석",
   resultsCountLabel: "개의 글로벌 최고 해결책:",
+  linkNotFound: "이 링크의 동영상을 찾을 수 없습니다: 비공개이거나 삭제되었거나 링크가 올바르지 않을 수 있습니다.",
   scannedQueriesLabel: "동시 스캔한 언어:",
   sortLabel: "정렬:",
   sortScore: "Viraltor 점수 (종합)",
@@ -1967,6 +1979,7 @@ const TR: ViraltorDict = {
   loadingTitle: "Viraltor 12 dünya dilinde YouTube'u tarıyor…",
   loadingSub: "12 dilde çeviri · İzlenme hızı · Beğeni oranı · YZ yorum analizi",
   resultsCountLabel: "en iyi küresel çözüm:",
+  linkNotFound: "Bu bağlantı için video bulunamadı: özel, silinmiş olabilir veya bağlantı yanlış olabilir.",
   scannedQueriesLabel: "Paralel taranan diller:",
   sortLabel: "Sırala:",
   sortScore: "Viraltor Puanı (Genel)",

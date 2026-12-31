@@ -599,6 +599,19 @@ export default function ViraltorWorkspacePage() {
       }
       const response = json as ViraltorSearchResponse;
       setData(response);
+      // Lien YouTube collé : ouvrir directement la vidéo exacte
+      // (Fiche IA & Audio). Ajout à part : une recherche texte
+      // n'a jamais de directVideoId, son principe est inchangé.
+      if (response.directVideoId) {
+        const exact = response.results.find(
+          (v) => v.videoId === response.directVideoId
+        );
+        if (exact) {
+          openVideo(exact);
+        } else {
+          setError(t.linkNotFound);
+        }
+      }
       // Langue déjà sélectionnée : appliquer d'emblée à toutes les
       // solutions (la recherche ne traduit en IA que le top analysé).
       if (selectedLang !== "original" && response.results.length > 0) {
