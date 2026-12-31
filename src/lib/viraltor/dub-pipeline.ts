@@ -356,6 +356,79 @@ export function measuredPlacement(measuredSec: number, windowSec: number) {
   return { rate, placedSec, overflowSec, needsShorter: overflowSec > 0.6 };
 }
 
+/**
+ * Poignée de démarrage synchronisée (replay/réactivation, Kevin
+ * 31/12 : courte phrase du début sautée au replay, fragment parasite
+ * à la réactivation). La piste ne démarre que lorsque le lecteur
+ * joue RÉELLEMENT près de la cible (seek/buffering terminés) et que
+ * la piste est prête recalée sur la même cible : aucun fragment
+ * n'est consommé pendant le buffering, puis recalé en avant.
+ */
+export function synchronizedStartReady(args: {
+  playerState: number;
+  playerTimeSec: number;
+  targetSec: number;
+  audioReadyState: number;
+  audioTimeSec: number;
+}): boolean {
+  return (
+    args.playerState === 1 &&
+    Number.isFinite(args.playerTimeSec) &&
+    Math.abs(args.playerTimeSec - args.targetSec) <= 0.75 &&
+    args.audioReadyState >= 2 &&
+    Math.abs(args.audioTimeSec - args.targetSec) <= 0.35
+  );
+}
+
+/**
+ * Le lecteur a dépassé la cible avant que la piste ait démarré
+ * (buffering/seek) : repartir de la cible plutôt que sauter la
+ * première phrase en recalant la piste en avant.
+ */
+export function startOvershootSec(playerTimeSec: number, targetSec: number): number {
+  if (!Number.isFinite(playerTimeSec)) return 0;
+  return Math.max(0, playerTimeSec - targetSec);
+}
+
+export function shouldRestartSynchronizedStart(
+  playerTimeSec: number,
+  targetSec: number
+): boolean {
+  return startOvershootSec(playerTimeSec, targetSec) > 0.75;
+}
+
+/** Timecode exact de démarrage de la piste : celui du lecteur, borné à la cible. */
+export function synchronizedAudioStartSec(
+  playerTimeSec: number,
+  targetSec: number
+): number {
+  if (!Number.isFinite(playerTimeSec)) return Math.max(0, targetSec);
+  return Math.min(
+    Math.max(0, targetSec) + 0.75,
+    Math.max(Math.max(0, targetSec), playerTimeSec)
+  );
+}
+
+/**
+ * Progression de lecture honnête : 100 % à la fin RÉELLE. L'état
+ * « fin » du lecteur (0) vaut 100 % même si le timecode est retombé
+ * ou resté sous le seuil (Kevin 31/12 : 99 % à 9:57 malgré la
+ * couverture complète prouvée).
+ */
+export function playbackProgressPct(args: {
+  playerState: number;
+  currentTimeSec: number;
+  durationSec: number;
+}): number {
+  if (args.playerState === 0) return 100;
+  if (!(args.durationSec > 0) || !Number.isFinite(args.currentTimeSec)) return 0;
+  if (args.currentTimeSec >= args.durationSec - 0.5) return 100;
+  return Math.min(
+    99,
+    Math.max(0, Math.round((args.currentTimeSec / args.durationSec) * 100))
+  );
+}
+
 /** Réplique affichée à l'instant t sur la timeline figée (ou null = silence). */
 export function captionAt<T extends PipelineSegment>(
   segments: T[],

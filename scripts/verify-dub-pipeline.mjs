@@ -13,7 +13,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
 writeFileSync(join(dir, "dub-pipeline.mjs"), outputText);
-const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec, splitSpeechHoleWindows, startFailFast, scriptWindowTimeoutMs, dubErrorStateCoherent, geminiVideoClip, headWindowTerminal } =
+const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec, splitSpeechHoleWindows, startFailFast, scriptWindowTimeoutMs, dubErrorStateCoherent, geminiVideoClip, headWindowTerminal, synchronizedStartReady, shouldRestartSynchronizedStart, synchronizedAudioStartSec, playbackProgressPct } =
   await import(join(dir, "dub-pipeline.mjs"));
 
 const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, speakerId: "S1", ...extra });
@@ -135,5 +135,32 @@ const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, s
   assert.equal(headWindowTerminal({ isHeadWindow: true, headHoleSec: 75, windowFailed: true, failureReason: "rate_limit_minute" }), false);
   assert.equal(headWindowTerminal({ isHeadWindow: false, headHoleSec: 75, windowFailed: true, failureReason: "network" }), false);
   assert.equal(headWindowTerminal({ isHeadWindow: true, headHoleSec: 2, windowFailed: false, failureReason: null }), false);
+}
+// Replay/réactivation synchronisés + 100 % à la fin réelle
+{
+  const ready = { playerState: 1, playerTimeSec: 0.2, targetSec: 0, audioReadyState: 4, audioTimeSec: 0 };
+  assert.equal(synchronizedStartReady(ready), true);
+  // Buffering (état 3) ou pause : la piste ne démarre pas, rien n'est consommé
+  assert.equal(synchronizedStartReady({ ...ready, playerState: 3 }), false);
+  assert.equal(synchronizedStartReady({ ...ready, playerState: 2 }), false);
+  // Lecteur encore à l'ancienne position : pas de démarrage parasite
+  assert.equal(synchronizedStartReady({ ...ready, playerTimeSec: 240 }), false);
+  // Piste pas prête ou pas recalée à zéro : pas de démarrage
+  assert.equal(synchronizedStartReady({ ...ready, audioReadyState: 1 }), false);
+  assert.equal(synchronizedStartReady({ ...ready, audioTimeSec: 5 }), false);
+  // Dépassement avant démarrage : repartir de la cible, jamais sauter la phrase
+  assert.equal(shouldRestartSynchronizedStart(1.4, 0), true);
+  assert.equal(shouldRestartSynchronizedStart(0.5, 0), false);
+  assert.equal(synchronizedAudioStartSec(0.2, 0), 0.2);
+  assert.equal(synchronizedAudioStartSec(9, 0), 0.75);
+  assert.equal(synchronizedAudioStartSec(-1, 0), 0);
+  // Cible en cours de vidéo (bascule de langue) : même poignée
+  assert.equal(synchronizedStartReady({ playerState: 1, playerTimeSec: 90.3, targetSec: 90, audioReadyState: 3, audioTimeSec: 90 }), true);
+  // 100 % à l'état fin même si le timecode est retombé (99 % à 9:57)
+  assert.equal(playbackProgressPct({ playerState: 0, currentTimeSec: 0, durationSec: 598 }), 100);
+  assert.equal(playbackProgressPct({ playerState: 0, currentTimeSec: 597, durationSec: 598 }), 100);
+  assert.equal(playbackProgressPct({ playerState: 1, currentTimeSec: 597.6, durationSec: 598 }), 100);
+  assert.ok(playbackProgressPct({ playerState: 1, currentTimeSec: 590, durationSec: 598 }) < 100);
+  assert.equal(playbackProgressPct({ playerState: 1, currentTimeSec: 0, durationSec: 598 }), 0);
 }
 console.log("verify-dub-pipeline OK");
