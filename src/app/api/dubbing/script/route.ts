@@ -313,6 +313,7 @@ FIDÉLITÉ STRICTE (prioritaire sur la couverture) :
 - Passage inaudible, couvert par la musique ou incompréhensible : OMETS le segment (silence) plutôt que d'inventer.
 - Si la tranche ne contient AUCUNE parole humaine (musique seule, bruit, applaudissements, silence) : réponds "noSpeech": true, "segments": [] et "speakers": [] — n'invente ni intervenant ni réplique.
 RÈGLES CRITIQUES DE RYTHME ET DE SILENCE :
+- Les timecodes sont ABSOLUS dans la vidéo complète (décalage ${chunkStartSec}s inclus) : une parole au début de la fenêtre a startSec proche de ${chunkStartSec}, jamais 0 si la fenêtre ne commence pas à 0.
 - "startSec" = la seconde EXACTE où la personne commence sa phrase dans la vidéo originale (au dixième près, ex. 3.5).
 - "endSec" = la seconde EXACTE où la personne s'arrête de parler ou fait une pause (ex. 11.2).
 - S'il y a une intro musicale, une transition ou un silence dans la vidéo originale, NE METS AUCUN SEGMENT pendant ce silence : laisse un trou réel entre endSec du segment N et startSec du segment N+1 !
@@ -364,6 +365,7 @@ ANALYSE CIBLÉE DU DÉBUT (second essai, le premier a sauté le début) :
             chunkStartSec
           )} et ${fmtSec(chunkEndSec)} de "${body.title || ""}".`,
       youtubeUrl,
+      videoClip: { startSec: chunkStartSec, endSec: chunkEndSec },
       jsonMode: true,
       temperature: targetedRetry ? 0.2 : 0.05,
       // Dimensionnés à la fenêtre réelle : tête 30 s = 1600 tokens

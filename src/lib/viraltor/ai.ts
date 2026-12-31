@@ -1,3 +1,4 @@
+import { geminiVideoClip } from "./dub-pipeline";
 import {
   readProviderError,
   worseProviderFailure,
@@ -33,22 +34,27 @@ type CallOptions = {
   timeoutMs?: number;
   /** Analyse vidéo obligatoire : aucun repli texte/Groq aveugle. */
   requireWatchedVideo?: boolean;
+  /** Fenêtre d'analyse : clipping natif Gemini, modèle voit seulement la tranche. */
+  videoClip?: { startSec: number; endSec: number };
 };
 
 async function callGeminiOnce(
   model: string,
   apiKey: string,
   opts: CallOptions,
-  includeVideo: boolean
-): Promise<{ text: string | null; failure: ViraltorAIFailure | null }> {
+  includeVideo: boolean,
+  useClip = true
+): Promise<{ text: string | null; failure: ViraltorAIFailure | null; httpStatus?: number }> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
     apiKey
   )}`;
 
-  const contents: Array<{
-    role: "user" | "model";
-    parts: Array<{ text?: string; fileData?: { fileUri: string } }>;
-  }> = [];
+  type GeminiPart = {
+    text?: string;
+    fileData?: { fileUri: string };
+    videoMetadata?: { startOffset: string; endOffset: string };
+  };
+  const contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }> = [];
 
   if (opts.history && opts.history.length > 0) {
     for (const msg of opts.history.slice(-6)) {
@@ -59,9 +65,16 @@ async function callGeminiOnce(
     }
   }
 
-  const userParts: Array<{ text?: string; fileData?: { fileUri: string } }> = [];
+  const userParts: GeminiPart[] = [];
   if (includeVideo && opts.youtubeUrl) {
-    userParts.push({ fileData: { fileUri: opts.youtubeUrl } });
+    const clip =
+      useClip && opts.videoClip
+        ? geminiVideoClip(opts.videoClip.startSec, opts.videoClip.endSec)
+        : null;
+    userParts.push({
+      fileData: { fileUri: opts.youtubeUrl },
+      ...(clip ? { videoMetadata: clip } : {}),
+    });
   }
   userParts.push({ text: opts.prompt });
   contents.push({ role: "user", parts: userParts });
@@ -92,7 +105,7 @@ async function callGeminiOnce(
       // Lire le corps d'erreur : 403 permission et 429 par minute ne
       // sont pas des crédits journaliers épuisés (audit 31/12/2026).
       const info = await readProviderError(res, "gemini", model);
-      return { text: null, failure: info.failure };
+      return { text: null, failure: info.failure, httpStatus: res.status };
     }
     const json = (await res.json()) as {
       candidates?: Array<{
@@ -173,7 +186,12 @@ export async function callViraltorAIWithStatus(
   if (geminiKey) {
     for (const model of GEMINI_MODELS) {
       if (opts.youtubeUrl) {
-        const withVideo = await callGeminiOnce(model, geminiKey, opts, true);
+        let withVideo = await callGeminiOnce(model, geminiKey, opts, true);
+        if (!withVideo.text && withVideo.httpStatus === 400 && opts.videoClip) {
+          // Fournisseur refuse le champ clipping : repli même modèle
+          // sans clipping, raison réelle conservée si ça échoue aussi.
+          withVideo = await callGeminiOnce(model, geminiKey, opts, true, false);
+        }
         if (withVideo.text) {
           return { result: { text: withVideo.text, provider: "gemini", model, watchedVideo: true }, failure: null };
         }
