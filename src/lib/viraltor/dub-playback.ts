@@ -244,16 +244,141 @@ export function canPlaySegment(
  * perd, pause de chargement annoncée plutôt que l'original seul.
  * Tampon selon difficulté : durée totale et nombre d'intervenants.
  */
+export type DubDifficultyInput = {
+  totalSec: number;
+  speakers: { gender?: string; ageGroup?: string; tone?: string; pace?: string }[];
+  segments: PlaybackSegment[];
+};
+
+/**
+ * Difficulté réelle analysée (Olivier 31/12) : durée, nombre
+ * d'intervenants, diversité sexe/maturité (enfant/senior), tons/rythmes
+ * distincts, densité de répliques et longueur moyenne. Elle pilote le
+ * tampon d'avance et le travail de préparation : une vidéo de 9 min à
+ * un intervenant ne prépare pas comme 50 min multi-intervenants.
+ * Score 0..1, tampon 20..60 s.
+ */
+export function dubDifficulty(input: DubDifficultyInput): {
+  score: number;
+  bufferTargetSec: number;
+  workUnits: number;
+} {
+  const speakers = input.speakers.length ? input.speakers : [{}];
+  const genders = new Set(speakers.map((s) => s.gender).filter(Boolean)).size;
+  const ages = new Set(speakers.map((s) => s.ageGroup).filter(Boolean)).size;
+  const tones = new Set(speakers.map((s) => s.tone).filter(Boolean)).size;
+  const paces = new Set(speakers.map((s) => s.pace).filter(Boolean)).size;
+  const hardAge = speakers.some(
+    (s) => s.ageGroup === "child" || s.ageGroup === "senior"
+  );
+  const covered = input.segments.reduce(
+    (mx, s) => Math.max(mx, s.endSec),
+    0
+  );
+  const density =
+    covered > 30 ? input.segments.length / (covered / 60) : 0; // répliques/min
+  let score = 0;
+  score += Math.min(0.25, Math.max(0, (input.totalSec - 300) / 2400) * 0.25);
+  score += Math.min(0.3, Math.max(0, speakers.length - 1) * 0.08);
+  if (genders > 1) score += 0.08;
+  score += Math.min(0.12, Math.max(0, ages - 1) * 0.06);
+  if (hardAge) score += 0.08;
+  score += Math.min(0.08, Math.max(0, tones - 1) * 0.03);
+  score += Math.min(0.05, Math.max(0, paces - 1) * 0.03);
+  if (density > 8) score += 0.08;
+  if (density > 14) score += 0.06;
+  score = Math.min(1, Math.max(0, score));
+  return {
+    score,
+    bufferTargetSec: Math.round(20 + score * 40),
+    // Unités de travail de préparation : segments pondérés par difficulté.
+    workUnits: Math.max(
+      1,
+      Math.round(Math.max(1, input.segments.length) * (1 + score))
+    ),
+  };
+}
+
 export function dubBufferTargetSec(
   totalSec: number,
-  speakerCount: number
+  speakerCount: number,
+  difficulty?: DubDifficultyInput
 ): number {
+  if (difficulty) return dubDifficulty(difficulty).bufferTargetSec;
   let target = 20;
   if (totalSec > 300) target += 5;
   if (totalSec > 900) target += 5;
   if (speakerCount > 1) target += 5;
   if (speakerCount > 3) target += 5;
   return Math.min(40, target);
+}
+
+/**
+ * Vitesse voix pour tenir la fenêtre du segment sans dénaturer :
+ * bornée 0,92..1,25 (l'ancien plafond 1,12 laissait tout audio plus
+ * long déborder sur la réplique suivante, coupé net = décalage et
+ * séquence mal faite, Kevin 31/12 dès 2:41). Au-delà, ce n'est plus
+ * la vitesse qui absorbe : la vidéo se met en pause de recalage le
+ * temps que la voix finisse (voiceOverrunSec), jamais de coupure.
+ */
+export function dubVoiceRate(durationSec: number, windowSec: number): number {
+  const window = Math.max(1.5, windowSec);
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return 1;
+  return Math.min(1.25, Math.max(0.92, durationSec / window));
+}
+
+/** Secondes de voix restant après la fin de fenêtre, à la vitesse appliquée. */
+export function voiceOverrunSec(
+  durationSec: number,
+  windowSec: number,
+  rate: number
+): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0 || rate <= 0) return 0;
+  return Math.max(0, durationSec / rate - Math.max(1.5, windowSec));
+}
+
+/**
+ * Compteurs cohérents : prêts recalculés, jamais > total connu,
+ * total estimé >= connus. L'ancien compteur incrémental divergeait
+ * quand les tranches remplaçaient les segments (prêts > total,
+ * totaux qui sautent) — compteurs incohérents vus au suivi Kevin.
+ */
+export function coherentDubCounters(args: {
+  readyRecount: number;
+  knownTotal: number;
+  estimatedTotal: number;
+  scriptDone: boolean;
+}): { ready: number; total: number } {
+  const known = Math.max(0, Math.floor(args.knownTotal));
+  const total = args.scriptDone
+    ? known
+    : Math.max(known, Math.floor(args.estimatedTotal));
+  const ready = Math.min(total, Math.max(0, Math.floor(args.readyRecount)));
+  return { ready, total };
+}
+
+/**
+ * Progression = travail réel (Olivier 31/12) : script couvert et
+ * audio du tampon prêt, pondérés, jamais un remplissage temporel.
+ * Début manquant : plafond 50. Avant activation : plafond 90.
+ */
+export function dubWorkProgressPct(args: {
+  startHoleSec: number;
+  contiguousReadySpanSec: number;
+  bufferTargetSec: number;
+  scriptCoveredRatio: number;
+  audioReadyRatio: number;
+}): number {
+  const spanRatio =
+    args.bufferTargetSec > 0
+      ? Math.min(1, Math.max(0, args.contiguousReadySpanSec / args.bufferTargetSec))
+      : 0;
+  const work =
+    0.35 * Math.min(1, Math.max(0, args.scriptCoveredRatio)) +
+    0.45 * spanRatio +
+    0.2 * Math.min(1, Math.max(0, args.audioReadyRatio));
+  if (args.startHoleSec > 0) return Math.min(50, Math.round(work * 50));
+  return Math.min(90, Math.round(work * 90));
 }
 
 /**
