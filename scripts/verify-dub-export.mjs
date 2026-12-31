@@ -42,7 +42,7 @@ const segments = [
 }
 // Vitesse d'export = même calibration prudente que la lecture (0,92–1,12)
 assert.equal(exportPlaybackRate(8, 8), 1);
-assert.equal(exportPlaybackRate(16, 8), 1.25);
+assert.equal(exportPlaybackRate(16, 8), 1.12);
 assert.equal(exportPlaybackRate(4, 8), 0.92);
 // Nom de fichier clair, partiel marqué
 assert.equal(

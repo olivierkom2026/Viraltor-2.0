@@ -39,12 +39,9 @@ import {
   type SpokenEntry,
 } from "@/lib/viraltor/voice-text";
 import {
-  coherentDubCounters,
   contiguousReadySpanSec,
   dubBufferTargetSec,
-  dubDifficulty,
-  dubVoiceRate,
-  dubWorkProgressPct,
+  dubPrepProgressPct,
   nextUnplayedSegment,
   cleanCachedDubSegments,
   dubAudioCacheKey,
@@ -313,9 +310,6 @@ export function VideoWorkspaceModal({
   const dubRunRef = useRef(0);
   // Pause de recalage pendant la préparation (jamais confondue avec une pause utilisateur)
   const bufferingRef = useRef(false);
-  // Pause de recalage voix : TTS plus long que sa fenêtre, la vidéo
-  // attend la fin de la réplique au lieu de la couper (Kevin 31/12).
-  const voiceHoldRef = useRef(false);
   // Fermeture du lecteur : bloque toute voix en attente de génération
   const closedRef = useRef(false);
   const liveAudioRef = useRef<Set<HTMLAudioElement>>(new Set());
@@ -903,24 +897,6 @@ export function VideoWorkspaceModal({
       lastTimeRef.current = curTime;
 
       if (state === 2) {
-        if (voiceHoldRef.current) {
-          // La voix finit sa réplique pendant que la vidéo attend ;
-          // dès qu'elle se termine, reprise recalée sur la suivante.
-          if (!audioElRef.current || audioElRef.current.ended) {
-            voiceHoldRef.current = false;
-            currentSegIdxRef.current = -1;
-            currentSegKeyRef.current = null;
-            const following = nextUnplayedSegment(
-              dubSegments, playedSegsRef.current, lastPlayedEndRef.current
-            );
-            if (following) {
-              try { player.seekTo(following.startSec, true); } catch { /* ignore */ }
-              lastTimeRef.current = following.startSec;
-            }
-            try { player.playVideo(); } catch { /* ignore */ }
-          }
-          return;
-        }
         if (audioElRef.current && !audioElRef.current.paused) {
           audioElRef.current.pause();
         }
@@ -997,20 +973,9 @@ export function VideoWorkspaceModal({
         const audioDone =
           !audioElRef.current || audioElRef.current.ended;
         if (
-          activeSeg && !audioDone && following &&
-          curTime >= following.startSec - 0.05
-        ) {
-          // Overrun TTS : voix plus longue que sa fenêtre. Jamais
-          // coupée net (séquence mal faite/décalage Kevin 2:41) :
-          // pause de recalage, la voix finit, reprise sur la suivante.
-          voiceHoldRef.current = true;
-          setDubPreparingMore(true);
-          try { player.pauseVideo(); } catch { /* ignore */ }
-          return;
-        }
-        if (
           activeSeg &&
           (audioDone ||
+            (following && curTime >= following.startSec - 0.05) ||
             (!following && curTime >= activeSeg.endSec + 2))
         ) {
           if (audioElRef.current) {
@@ -1146,11 +1111,11 @@ export function VideoWorkspaceModal({
       // Déduplication phrase par phrase, indépendante de l'origine du
       // segment (cache ancien ou génération fraîche) : retest 28/12,
       // phrase entendue ×3 noyée dans des segments plus longs.
-      const alreadySpoken =
-        // Même réplique exacte déjà prononcée dans cette lecture :
-        // jamais deux fois, même décalée loin (répétitions 7:35/8:40).
-        spokenRef.current.some((x) => x.fp === fp) ||
-        isRepeatedSpokenText(seg.text, spokenRef.current, seg.startSec, 75);
+      const alreadySpoken = isRepeatedSpokenText(
+        seg.text,
+        spokenRef.current,
+        seg.startSec
+      );
       if (alreadySpoken || isGenericDubText(seg.text)) {
         playedSegsRef.current.add(playedSegmentKey(seg));
         return;
@@ -1185,7 +1150,7 @@ export function VideoWorkspaceModal({
         } catch {
           // ignore
         }
-        if (freshTime > seg.startSec + 0.6) {
+        if (freshTime > seg.endSec + 0.3) {
           // Audio prêt mais vidéo déjà passée : ne jamais sauter la
           // réplique (trou) ni la jouer en retard. On la dé-réserve,
           // on recule la vidéo à son début, la file chronologique la
@@ -1215,7 +1180,8 @@ export function VideoWorkspaceModal({
             const windowSec = Math.max(2, seg.endSec - seg.startSec);
             audio.onloadedmetadata = () => {
               if (audio.duration && Number.isFinite(audio.duration)) {
-                audio.playbackRate = dubVoiceRate(audio.duration, windowSec);
+                const ratio = audio.duration / windowSec;
+                audio.playbackRate = Math.min(1.12, Math.max(0.92, ratio));
               }
             };
           }
@@ -1510,11 +1476,10 @@ export function VideoWorkspaceModal({
           0,
           allSegments.findIndex((seg) => seg.endSec > startPos)
         );
-        const bufferTarget = dubDifficulty({
+        const bufferTarget = dubBufferTargetSec(
           totalSec,
-          speakers: detectedProfile?.speakers ?? [],
-          segments: allSegments,
-        }).bufferTargetSec;
+          detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+        );
         const bufferSegs: DubSegment[] = [];
         for (let i = firstIdx; i < allSegments.length; i++) {
           bufferSegs.push(allSegments[i]);
@@ -1544,11 +1509,7 @@ export function VideoWorkspaceModal({
         const coveredUntilPre = coveredRangesRef.current
           .filter((r) => r.start <= startPos + 2)
           .reduce((mx, r) => Math.max(mx, r.end), 0);
-        const readyRecountPre = allSegments.filter((seg) =>
-          hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers)
-        ).length;
-        readyCount = readyRecountPre;
-        const pct = dubWorkProgressPct({
+        const pct = dubPrepProgressPct({
           startHoleSec:
             allSegments.length > 0
               ? startCoverageHoleSec(allSegments, startPos, bufferTarget)
@@ -1564,8 +1525,6 @@ export function VideoWorkspaceModal({
           ),
           bufferTargetSec: bufferTarget,
           scriptCoveredRatio: coveredSecPre / Math.max(1, totalSec),
-          audioReadyRatio:
-            bufferSegs.length > 0 ? bufferReady / bufferSegs.length : 0,
         });
         setDubProgress(pct);
         const elapsed = Math.max(1, (Date.now() - startedAt) / 1000);
@@ -1596,16 +1555,6 @@ export function VideoWorkspaceModal({
               knownTotal + 1,
               Math.round((knownTotal * totalSec) / Math.max(30, coveredSec))
             );
-      readyCount = allSegments.filter((seg) =>
-        hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers)
-      ).length;
-      const counters = coherentDubCounters({
-        readyRecount: readyCount,
-        knownTotal: knownTotal,
-        estimatedTotal,
-        scriptDone,
-      });
-      readyCount = counters.ready;
       const fullyReady = scriptDone && readyCount >= allSegments.length;
       // Progression suivant la POSITION RÉELLE de lecture (Olivier
       // 28/12, réappliquée seule le 29/12 sans les couches détection
@@ -1614,19 +1563,13 @@ export function VideoWorkspaceModal({
       // réelle de la vidéo. L'état de préparation (segments prêts /
       // total estimé, ou arrêt quota) reste dans le texte de statut.
       let posSec = startPos;
-      let rawDurSec = totalSec;
-      let playerState = -1;
       try {
         posSec = ytPlayerRef.current?.getCurrentTime() ?? startPos;
-        // Durée brute du lecteur : totalSec arrondi au plafond
-        // laissait la progression figée à 99 % en fin réelle tronquée.
-        rawDurSec = ytPlayerRef.current?.getDuration?.() || totalSec;
-        playerState = ytPlayerRef.current?.getPlayerState?.() ?? -1;
       } catch { /* ignore */ }
       const pct =
-        playerState === 0 || (rawDurSec > 0 && posSec >= rawDurSec - 0.5)
+        totalSec > 0 && posSec >= totalSec - 0.5
           ? 100
-          : Math.min(99, Math.max(0, Math.round((posSec / Math.max(1, rawDurSec)) * 100)));
+          : Math.min(99, Math.max(0, Math.round((posSec / Math.max(1, totalSec)) * 100)));
       setDubProgress(pct);
       if (quotaTerminal) {
         // État quota clair conservé, seul le pourcentage suit la lecture.
@@ -1635,7 +1578,7 @@ export function VideoWorkspaceModal({
         setDubStatusText(
           fullyReady
             ? `${t.dubActiveBanner} (${lang.toUpperCase()})`
-            : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${counters.ready}/${counters.total}${activityLabel ? ` · ${activityLabel}` : ""} · arrière-plan`
+            : `${t.dubPreparingTitle} (${lang.toUpperCase()}) · ${readyCount}/${estimatedTotal}${activityLabel ? ` · ${activityLabel}` : ""} · arrière-plan`
         );
       }
     };
@@ -1687,11 +1630,10 @@ export function VideoWorkspaceModal({
       // chargement annoncée (boucle de lecture), jamais l'original seul.
       // Exceptions honnêtes : script terminé, ou tampon atteignant la
       // fin réelle, ou tous les segments restants réglés.
-      const bufferTarget = dubDifficulty({
+      const bufferTarget = dubBufferTargetSec(
         totalSec,
-        speakers: detectedProfile?.speakers ?? [],
-        segments: allSegments,
-      }).bufferTargetSec;
+        detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+      );
       // JAMAIS activer sans couverture du début (Kevin cd2cfb1 :
       // trou 75 s, tampon activé malgré le trou, anglais seul au
       // début, voix FR ~3:26 en retard, premier segment répété).
@@ -1889,7 +1831,7 @@ export function VideoWorkspaceModal({
           if (realDur && allSegments[i]) {
             const winSec = Math.max(1.5, allSegments[i].endSec - allSegments[i].startSec);
             // Vitesse resserrée autour de 1,0 : on préserve le naturel de la voix
-            const exactRate = dubVoiceRate(realDur, winSec);
+            const exactRate = Math.min(1.12, Math.max(0.92, realDur / winSec));
             calibratedRateRef.current.set(dubAudioCacheKey(video.videoId, lang, segmentKey(allSegments[i]), "rate"), exactRate);
           }
         }

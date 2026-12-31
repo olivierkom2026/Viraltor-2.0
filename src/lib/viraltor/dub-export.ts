@@ -48,8 +48,7 @@ export function planDubExport(
 export function exportPlaybackRate(bufferDurationSec: number, windowSec: number): number {
   const window = Math.max(2, windowSec);
   if (!Number.isFinite(bufferDurationSec) || bufferDurationSec <= 0) return 1;
-  // Même borne que la lecture (dubVoiceRate) : export identique à l'écoute.
-  return Math.min(1.25, Math.max(0.92, bufferDurationSec / window));
+  return Math.min(1.12, Math.max(0.92, bufferDurationSec / window));
 }
 
 /** Nom de fichier clair : titre nettoyé + langue + suffixe doublage. */
