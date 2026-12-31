@@ -68,6 +68,10 @@ import {
   splitSpeechHoleWindows,
   headWindowTerminal,
   startFailFast,
+  synchronizedStartReady,
+  shouldRestartSynchronizedStart,
+  synchronizedAudioStartSec,
+  playbackProgressPct,
   type SilenceRange,
 } from "@/lib/viraltor/dub-pipeline";
 import {
@@ -390,6 +394,16 @@ export function VideoWorkspaceModal({
   // puis réactiver dans la même langue réutilise immédiatement la
   // piste, sans recharger ni régénérer ; replay = même piste réarmée.
   const assembledTracksByLangRef = useRef<Map<string, AssembledDubTrack>>(new Map());
+  // Identité de l'UNIQUE élément audio de la piste assemblée : comparer
+  // audio.src à l'URL blob créait parfois un second élément sans tuer
+  // le premier (chevauchement parasite, Kevin 31/12).
+  const assembledAudioUrlRef = useRef<string | null>(null);
+  // Poignée de démarrage synchronisée en attente : cible + génération.
+  // Tant qu'elle est en attente, l'effet de lecture ne recale jamais la
+  // piste en avant et ne la démarre que lecteur réellement en lecture
+  // près de la cible (replay : phrase du début sautée pendant buffering).
+  const pendingDubStartRef = useRef<{ targetSec: number; generation: number } | null>(null);
+  const dubActivationGenRef = useRef(0);
   const switchFallbackRef = useRef<{
     lang: string;
     segments: DubSegment[];
@@ -641,6 +655,9 @@ export function VideoWorkspaceModal({
   }, [video.videoId]);
 
   function seekToSecond(sec: number) {
+    // Seek manuel explicite : la poignée de démarrage ne s'applique plus.
+    pendingDubStartRef.current = null;
+    dubActivationGenRef.current += 1;
     try {
       ytPlayerRef.current?.seekTo(sec, true);
       ytPlayerRef.current?.playVideo();
@@ -686,6 +703,10 @@ export function VideoWorkspaceModal({
   }
 
   function stopDubbing(unmuteOriginal = true) {
+    // Annule toute poignée de démarrage en cours : une activation
+    // asynchrone périmée ne doit jamais relancer la piste après arrêt.
+    dubActivationGenRef.current += 1;
+    pendingDubStartRef.current = null;
     dubAbortRef.current = true;
     dubRunAbortRef.current?.abort();
     dubRunAbortRef.current = null;
@@ -714,7 +735,13 @@ export function VideoWorkspaceModal({
     bufferingRef.current = false;
     lastTimeRef.current = 0;
     if (audioElRef.current) {
-      try { audioElRef.current.pause(); } catch { /* ignore */ }
+      // Pause + recalage à zéro : la réactivation même langue repart de
+      // la même piste exacte depuis zéro, sans fragment de l'ancienne
+      // position en chevauchement (Kevin 31/12).
+      try {
+        audioElRef.current.pause();
+        audioElRef.current.currentTime = 0;
+      } catch { /* ignore */ }
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -729,7 +756,7 @@ export function VideoWorkspaceModal({
   function handleClose() {
     closedRef.current = true;
     stopDubbing(false);
-    if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; }
+    if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; assembledAudioUrlRef.current = null; }
     assembledTracksByLangRef.current.forEach((tr) => URL.revokeObjectURL(tr.url));
     assembledTracksByLangRef.current.clear();
     assembledTrackRef.current = null;
@@ -752,7 +779,7 @@ export function VideoWorkspaceModal({
     return () => {
       closedRef.current = true;
       stopDubbing(false);
-      if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; }
+      if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; assembledAudioUrlRef.current = null; }
       assembledTracksByLangRef.current.forEach((tr) => URL.revokeObjectURL(tr.url));
       assembledTracksByLangRef.current.clear();
       cacheMap.forEach((url) => URL.revokeObjectURL(url));
@@ -951,13 +978,22 @@ export function VideoWorkspaceModal({
     if (!dubActive) return;
     const track = assembledTrackRef.current;
     if (!track || track.lang !== dubLang) return;
-    if (!audioElRef.current || audioElRef.current.src !== track.url) {
+    if (!audioElRef.current || assembledAudioUrlRef.current !== track.url) {
+      // UN seul élément audio par piste : l'ancien est tué
+      // définitivement avant remplacement, jamais deux pistes vivantes.
+      if (audioElRef.current) killAudio(audioElRef.current);
       const audio = new Audio(track.url);
+      audio.preload = "auto";
       audio.volume = dubVolumeRef.current / 100;
       audioElRef.current = audio;
-      liveAudioRef.current.add(audio);
+      assembledAudioUrlRef.current = track.url;
     }
     const audio = audioElRef.current;
+    liveAudioRef.current.forEach((a) => {
+      if (a !== audio) killAudio(a);
+    });
+    liveAudioRef.current.clear();
+    liveAudioRef.current.add(audio);
     applyDucking();
     const interval = setInterval(() => {
       const player = ytPlayerRef.current;
@@ -981,29 +1017,71 @@ export function VideoWorkspaceModal({
         }
       } catch { /* ignore */ }
       audio.volume = dubVolumeRef.current / 100;
-      const cap = captionAt(dubSegments, curTime);
+      const cap = captionAt(
+        dubSegments,
+        pendingDubStartRef.current?.targetSec ?? curTime
+      );
       const capText = cap && !isGenericDubText(cap.text) ? cap.text : "";
       if (capText !== lastCaptionRef.current) {
         lastCaptionRef.current = capText;
         setCurrentCaption(capText);
       }
-      if (duration > 0) {
-        setDubProgress(
-          curTime >= duration - 0.5
-            ? 100
-            : Math.min(99, Math.max(0, Math.round((curTime / duration) * 100)))
-        );
+      // 100 % à la fin RÉELLE : état fin du lecteur = 100 %, même si le
+      // timecode est retombé (99 % à 9:57, Kevin 31/12).
+      setDubProgress(
+        playbackProgressPct({
+          playerState: state,
+          currentTimeSec: curTime,
+          durationSec: duration,
+        })
+      );
+      // Poignée de démarrage synchronisée en attente (premier
+      // lancement, replay, réactivation) : la piste ne démarre que
+      // lecteur réellement en lecture près de la cible. Dépassement
+      // avant démarrage = retour à la cible, jamais phrase sautée ni
+      // fragment de l'ancienne position en chevauchement.
+      const pending = pendingDubStartRef.current;
+      if (pending) {
+        if (state === 1 && shouldRestartSynchronizedStart(curTime, pending.targetSec)) {
+          try {
+            player.pauseVideo();
+            player.seekTo(pending.targetSec, true);
+            player.pauseVideo();
+          } catch { /* ignore */ }
+          try {
+            audio.pause();
+            audio.currentTime = pending.targetSec;
+          } catch { /* ignore */ }
+          return;
+        }
+        if (
+          synchronizedStartReady({
+            playerState: state,
+            playerTimeSec: curTime,
+            targetSec: pending.targetSec,
+            audioReadyState: audio.readyState,
+            audioTimeSec: audio.currentTime,
+          })
+        ) {
+          pendingDubStartRef.current = null;
+          try {
+            audio.currentTime = synchronizedAudioStartSec(curTime, pending.targetSec);
+          } catch { /* ignore */ }
+          if (audio.paused) audio.play().catch(() => {});
+        } else if (!audio.paused) {
+          audio.pause();
+        }
+        return;
       }
       if (state === 1) {
-        // Replay après fin : lecteur reparti au début, piste réarmée
-        // au même timecode, même résultat qu'à la première lecture.
         if (Math.abs(audio.currentTime - curTime) > 0.35) {
           try { audio.currentTime = curTime; } catch { /* ignore */ }
         }
         if (audio.paused) audio.play().catch(() => {});
       } else {
         if (!audio.paused) audio.pause();
-        // Fin de vidéo : réarmer la piste à zéro pour le replay.
+        // Fin de vidéo : 100 % (ci-dessus) et piste réarmée à zéro en
+        // pause pour le replay, même résultat à chaque lecture.
         if (state === 0) {
           try { audio.currentTime = 0; } catch { /* ignore */ }
         }
@@ -1033,6 +1111,9 @@ export function VideoWorkspaceModal({
     fromCache = false
   ): Promise<boolean> {
     const pos = activationStartSec(track.firstStartSec, requestedPos);
+    const generation = ++dubActivationGenRef.current;
+    const stale = () =>
+      closedRef.current || dubActivationGenRef.current !== generation;
     dubAbortRef.current = false;
     dubModeRef.current = true;
     dubVolumeAppliedRef.current = true;
@@ -1044,68 +1125,150 @@ export function VideoWorkspaceModal({
     setDubErrorLang(null);
     dubStartPosRef.current = pos;
     lastTimeRef.current = pos;
+    // UN seul élément audio par piste, identité conservée : tout autre
+    // élément vivant est tué définitivement avant activation.
     let audio = audioElRef.current;
-    if (!audio || audio.src !== track.url) {
+    if (!audio || assembledAudioUrlRef.current !== track.url) {
+      if (audio) killAudio(audio);
       audio = new Audio(track.url);
       audio.preload = "auto";
       audioElRef.current = audio;
+      assembledAudioUrlRef.current = track.url;
     }
+    liveAudioRef.current.forEach((a) => {
+      if (a !== audio) killAudio(a);
+    });
+    liveAudioRef.current.clear();
     liveAudioRef.current.add(audio);
     audio.volume = dubVolumeRef.current / 100;
-    try {
-      ytPlayerRef.current?.pauseVideo();
-      ytPlayerRef.current?.seekTo(pos, true);
-      ytPlayerRef.current?.pauseVideo();
-    } catch { /* ignore */ }
-    try {
-      audio.pause();
-      audio.currentTime = pos;
-    } catch { /* ignore */ }
-    // Attendre que la piste soit recalée/prête (borné) avant de jouer :
-    // démarrer la vidéo avant la piste créait le retard du début.
-    await new Promise<void>((resolve) => {
-      if (audio.readyState >= 2 && Math.abs(audio.currentTime - pos) <= 0.35) {
-        resolve();
-        return;
+    pendingDubStartRef.current = { targetSec: pos, generation };
+
+    const playerStateTime = () => {
+      try {
+        return {
+          state: ytPlayerRef.current?.getPlayerState() ?? -1,
+          time: ytPlayerRef.current?.getCurrentTime() ?? Number.NaN,
+        };
+      } catch {
+        return { state: -1, time: Number.NaN };
       }
-      const done = () => {
-        audio.removeEventListener("canplay", done);
-        audio.removeEventListener("seeked", done);
-        resolve();
-      };
-      audio.addEventListener("canplay", done);
-      audio.addEventListener("seeked", done);
-      setTimeout(done, 1500);
-    });
-    if (closedRef.current) return false;
-    try {
-      if (Math.abs(audio.currentTime - pos) > 0.35) audio.currentTime = pos;
-    } catch { /* ignore */ }
-    try {
-      ytPlayerRef.current?.loadModule?.("captions");
-      ytPlayerRef.current?.setOption?.("captions", "track", { languageCode: track.lang });
-    } catch { /* ignore */ }
-    applyDucking();
-    dubActiveRef.current = true;
-    setDubLoading(false);
-    setDubPreparingMore(false);
-    setDubActive(true);
-    setDubProgress(
-      track.totalSec > 0
-        ? Math.min(99, Math.max(0, Math.round((pos / track.totalSec) * 100)))
-        : 0
-    );
-    setDubStatusText(
-      `${t.dubActiveBanner} (${track.lang.toUpperCase()})${fromCache ? " · cache réutilisé" : ""}`
-    );
-    try {
-      ytPlayerRef.current?.seekTo(pos, true);
+    };
+    const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    // Poignée de démarrage synchronisée (replay/réactivation, Kevin
+    // 31/12) : vidéo et piste en pause, seek des deux à la cible
+    // exacte, attente bornée du lecteur recalé près de la cible et de
+    // la piste prête, lecture vidéo, puis piste démarrée seulement
+    // quand le lecteur joue réellement près de la cible. Aucun
+    // fragment consommé pendant le buffering, aucune phrase sautée,
+    // aucun fragment de l'ancienne position en chevauchement.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (stale()) return false;
+      try {
+        ytPlayerRef.current?.pauseVideo();
+        ytPlayerRef.current?.seekTo(pos, true);
+        ytPlayerRef.current?.pauseVideo();
+      } catch { /* ignore */ }
+      try {
+        audio.pause();
+        audio.currentTime = pos;
+      } catch { /* ignore */ }
+      // Piste prête et recalée (borné).
+      await new Promise<void>((resolve) => {
+        if (audio.readyState >= 2 && Math.abs(audio.currentTime - pos) <= 0.35) {
+          resolve();
+          return;
+        }
+        const done = () => {
+          audio.removeEventListener("canplay", done);
+          audio.removeEventListener("seeked", done);
+          resolve();
+        };
+        audio.addEventListener("canplay", done);
+        audio.addEventListener("seeked", done);
+        setTimeout(done, 1500);
+      });
+      if (stale()) return false;
+      // Lecteur recalé près de la cible, pas encore en lecture (borné).
+      const seekDeadline = Date.now() + 2500;
+      while (Date.now() < seekDeadline && !stale()) {
+        const { state, time } = playerStateTime();
+        if (state !== 1 && Math.abs(time - pos) <= 0.75) break;
+        if (state === 1) {
+          try { ytPlayerRef.current?.pauseVideo(); } catch { /* ignore */ }
+        }
+        await waitMs(50);
+      }
+      if (stale()) return false;
+      try {
+        if (Math.abs(audio.currentTime - pos) > 0.35) audio.currentTime = pos;
+        audio.pause();
+      } catch { /* ignore */ }
+      try {
+        ytPlayerRef.current?.loadModule?.("captions");
+        ytPlayerRef.current?.setOption?.("captions", "track", { languageCode: track.lang });
+      } catch { /* ignore */ }
       applyDucking();
-      ytPlayerRef.current?.playVideo();
-      setTimeout(() => applyDucking(), 300);
-      setTimeout(() => applyDucking(), 1000);
-    } catch { /* ignore */ }
-    audio.play().catch(() => {});
+      dubActiveRef.current = true;
+      setDubLoading(false);
+      setDubPreparingMore(false);
+      setDubActive(true);
+      setDubProgress(
+        playbackProgressPct({
+          playerState: 2,
+          currentTimeSec: pos,
+          durationSec: track.totalSec,
+        })
+      );
+      setDubStatusText(
+        `${t.dubActiveBanner} (${track.lang.toUpperCase()})${fromCache ? " · cache réutilisé" : ""}`
+      );
+      try {
+        applyDucking();
+        ytPlayerRef.current?.playVideo();
+        setTimeout(() => applyDucking(), 300);
+        setTimeout(() => applyDucking(), 1000);
+      } catch { /* ignore */ }
+      // Attendre la lecture RÉELLE près de la cible avant de lancer la
+      // piste (borné). L'effet de lecture applique la même poignée en
+      // parallèle via pendingDubStartRef.
+      const playDeadline = Date.now() + 4000;
+      let overshot = false;
+      while (Date.now() < playDeadline && !stale()) {
+        if (!pendingDubStartRef.current) return true; // effet de lecture a démarré
+        const { state, time } = playerStateTime();
+        if (state === 1 && shouldRestartSynchronizedStart(time, pos)) {
+          overshot = true;
+          break;
+        }
+        if (
+          synchronizedStartReady({
+            playerState: state,
+            playerTimeSec: time,
+            targetSec: pos,
+            audioReadyState: audio.readyState,
+            audioTimeSec: audio.currentTime,
+          })
+        ) {
+          pendingDubStartRef.current = null;
+          try {
+            audio.currentTime = synchronizedAudioStartSec(time, pos);
+          } catch { /* ignore */ }
+          audio.play().catch(() => {});
+          return true;
+        }
+        await waitMs(50);
+      }
+      if (stale()) return false;
+      if (!overshot) {
+        // Lecteur lent à démarrer : la poignée reste en attente et
+        // l'effet de lecture démarrera la piste dès la lecture réelle
+        // près de la cible, sans recalage en avant.
+        return true;
+      }
+      // Dépassement avant démarrage : repartir de la cible (tentative
+      // suivante), jamais sauter la première phrase.
+    }
     return true;
   }
 
@@ -1395,14 +1558,19 @@ export function VideoWorkspaceModal({
       // réelle de la vidéo. L'état de préparation (segments prêts /
       // total estimé, ou arrêt quota) reste dans le texte de statut.
       let posSec = startPos;
+      let playerState = 2;
       try {
         posSec = ytPlayerRef.current?.getCurrentTime() ?? startPos;
+        playerState = ytPlayerRef.current?.getPlayerState() ?? 2;
       } catch { /* ignore */ }
-      const pct =
-        totalSec > 0 && posSec >= totalSec - 0.5
-          ? 100
-          : Math.min(99, Math.max(0, Math.round((posSec / Math.max(1, totalSec)) * 100)));
-      setDubProgress(pct);
+      // État fin du lecteur = 100 %, même timecode retombé (99 % à 9:57).
+      setDubProgress(
+        playbackProgressPct({
+          playerState,
+          currentTimeSec: posSec,
+          durationSec: totalSec,
+        })
+      );
       if (quotaTerminal) {
         // État quota clair conservé, seul le pourcentage suit la lecture.
         setDubStatusText(getDict(lang).dubQuotaStoppedMsg);
@@ -1444,10 +1612,12 @@ export function VideoWorkspaceModal({
       // suive la position réelle jusqu'à la fin, 100 % à la fin seule.
       if (activated) {
         let pos = 0;
+        let playerState = 2;
         try {
           pos = ytPlayerRef.current?.getCurrentTime() ?? 0;
+          playerState = ytPlayerRef.current?.getPlayerState() ?? 2;
         } catch { /* ignore */ }
-        if (totalSec > 0 && pos >= totalSec - 0.5) {
+        if (playerState === 0 || (totalSec > 0 && pos >= totalSec - 0.5)) {
           updateProgress();
           clearInterval(progressTimer);
           return;
