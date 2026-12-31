@@ -13,7 +13,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
 writeFileSync(join(dir, "dub-pipeline.mjs"), outputText);
-const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec, splitSpeechHoleWindows, startFailFast, scriptWindowTimeoutMs, dubErrorStateCoherent, geminiVideoClip, headWindowTerminal, synchronizedStartReady, shouldRestartSynchronizedStart, synchronizedAudioStartSec, playbackProgressPct } =
+const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec, splitSpeechHoleWindows, startFailFast, scriptWindowTimeoutMs, dubErrorStateCoherent, geminiVideoClip, headWindowTerminal, synchronizedStartReady, shouldRestartSynchronizedStart, synchronizedAudioStartSec, playbackProgressPct, resumePositionSec, dubSampleRate, segmentGain, fadeDurationSec, softLimitSample, applySoftLimiter, driftCorrection } =
   await import(join(dir, "dub-pipeline.mjs"));
 
 const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, speakerId: "S1", ...extra });
@@ -162,5 +162,46 @@ const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, s
   assert.equal(playbackProgressPct({ playerState: 1, currentTimeSec: 597.6, durationSec: 598 }), 100);
   assert.ok(playbackProgressPct({ playerState: 1, currentTimeSec: 590, durationSec: 598 }) < 100);
   assert.equal(playbackProgressPct({ playerState: 1, currentTimeSec: 0, durationSec: 598 }), 0);
+}
+// Reprise position + qualité audible (Olivier 31/12)
+{
+  // Désactiver à 240 s -> réactiver reprend à 240 s, pas à zéro
+  assert.equal(resumePositionSec({ playerState: 1, playerTimeSec: 240, durationSec: 598 }), 240);
+  assert.equal(resumePositionSec({ playerState: 2, playerTimeSec: 90.5, durationSec: 598 }), 90.5);
+  // Fin de vidéo / position collée à la fin -> zéro (replay)
+  assert.equal(resumePositionSec({ playerState: 0, playerTimeSec: 597, durationSec: 598 }), 0);
+  assert.equal(resumePositionSec({ playerState: 1, playerTimeSec: 597.8, durationSec: 598 }), 0);
+  assert.equal(resumePositionSec({ playerState: 1, playerTimeSec: 0, durationSec: 598 }), 0);
+  assert.equal(resumePositionSec({ playerState: 1, playerTimeSec: Number.NaN, durationSec: 598 }), 0);
+  // 24 kHz constant lecture = export, même vidéo longue
+  assert.equal(dubSampleRate(60), 24000);
+  assert.equal(dubSampleRate(2700), 24000);
+  assert.equal(dubSampleRate(7200), 24000);
+  // Normalisation : voix faible remontée bornée, voix forte baissée, silence intact
+  assert.ok(segmentGain(0.025, 0.2) > 1 && segmentGain(0.025, 0.2) <= 2);
+  assert.ok(segmentGain(0.4, 0.95) < 1);
+  assert.equal(segmentGain(0.0005, 0.001), 1);
+  assert.ok(0.9 * segmentGain(0.05, 0.9) <= 0.89 + 1e-9);
+  // Fondus anti-clic bornés sur répliques courtes
+  assert.equal(fadeDurationSec(5), 0.012);
+  assert.equal(fadeDurationSec(0.04), 0.01);
+  assert.equal(fadeDurationSec(0), 0);
+  // Limiteur doux : identité sous plafond, jamais d'écrêtage au-delà
+  assert.equal(softLimitSample(0.5), 0.5);
+  assert.ok(softLimitSample(1.8) < 1 && softLimitSample(1.8) > 0.89);
+  assert.ok(softLimitSample(-1.8) > -1);
+  const limited = applySoftLimiter(new Float32Array([0.2, 2, -2]));
+  assert.ok(Math.abs(limited[1]) < 1 && Math.abs(limited[2]) < 1);
+  // Dérive douce : rien / micro-vitesse bornée / seek seulement grand écart
+  assert.deepEqual(driftCorrection(100.05, 100), { action: "none", rate: 1 });
+  const ahead = driftCorrection(100.4, 100);
+  assert.equal(ahead.action, "rate"); assert.ok(ahead.rate < 1 && ahead.rate >= 0.96);
+  const behind = driftCorrection(99.6, 100);
+  assert.equal(behind.action, "rate"); assert.ok(behind.rate > 1 && behind.rate <= 1.04);
+  assert.deepEqual(driftCorrection(102, 100), { action: "seek", rate: 1 });
+  // Sous-titre aligné fin de réplique (plus +1,5 s)
+  const tl2 = canonicalizeTimeline([seg(0, 5, "Un"), seg(10, 15, "Deux")], 20);
+  assert.equal(captionAt(tl2.segments, 5.2)?.text, "Un");
+  assert.equal(captionAt(tl2.segments, 6), null);
 }
 console.log("verify-dub-pipeline OK");

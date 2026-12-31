@@ -446,5 +446,106 @@ export function captionAt<T extends PipelineSegment>(
       hi = mid - 1;
     }
   }
-  return found && tSec < found.endSec + 1.5 ? found : null;
+  return found && tSec < found.endSec + 0.25 ? found : null;
+}
+
+/**
+ * Reprise à la position (Olivier 31/12 : qualité audible, intuitif,
+ * autonome tous types de vidéos). Désactiver puis réactiver dans la
+ * même langue reprend EXACTEMENT où l'utilisateur s'était arrêté,
+ * piste en cache sans rechargement. Fin de vidéo (état 0) ou position
+ * collée à la fin = retour à zéro (replay), jamais reprise fantôme.
+ */
+export function resumePositionSec(args: {
+  playerState: number;
+  playerTimeSec: number;
+  durationSec: number;
+}): number {
+  if (args.playerState === 0) return 0;
+  if (!Number.isFinite(args.playerTimeSec) || args.playerTimeSec <= 0) return 0;
+  if (args.durationSec > 0 && args.playerTimeSec >= args.durationSec - 0.5) return 0;
+  return args.durationSec > 0
+    ? Math.min(args.playerTimeSec, args.durationSec)
+    : args.playerTimeSec;
+}
+
+/**
+ * Échantillonnage CONSTANT 24 kHz, lecture = export, quelle que soit
+ * la durée. L'ancien abaissement 16 kHz après 30 min / 12 kHz après
+ * 1 h rendait la voix étouffée sur les vidéos longues et la piste lue
+ * différente en qualité de l'export (24 kHz).
+ */
+export const DUB_SAMPLE_RATE = 24000;
+export function dubSampleRate(_totalSec: number): number {
+  return DUB_SAMPLE_RATE;
+}
+
+/**
+ * Gain de normalisation par réplique : les voix Edge MP3 et Gemini
+ * n'ont pas le même niveau, d'où des sauts de volume entre répliques
+ * et intervenants. Cible RMS parole confortable (~-20 dBFS), gain
+ * borné ±6 dB, jamais le pic poussé au-delà du plafond doux.
+ * Silence (RMS quasi nul) : gain 1, on n'amplifie pas du bruit.
+ */
+export function segmentGain(rms: number, peak: number): number {
+  if (!Number.isFinite(rms) || rms < 0.001 || !(peak > 0)) return 1;
+  let gain = 0.1 / rms;
+  gain = Math.max(0.5, Math.min(2, gain));
+  if (peak * gain > 0.89) gain = 0.89 / peak;
+  return gain;
+}
+
+/**
+ * Fondu d'entrée/sortie par réplique (anti-clic aux frontières) :
+ * 12 ms, borné au quart de la réplique pour les très courtes
+ * (dialogue rapide) afin de ne jamais manger la parole.
+ */
+export function fadeDurationSec(placedSec: number): number {
+  if (!Number.isFinite(placedSec) || placedSec <= 0) return 0;
+  return Math.min(0.012, placedSec / 4);
+}
+
+/**
+ * Limiteur doux de la piste assemblée : les chevauchements de
+ * répliques (dialogue rapide / multi-intervenants) s'additionnent et
+ * écrêtaient en dur. Compression progressive en tangente hyperbolique
+ * au-delà de 0,89 (~-1 dBFS), identité en dessous : aucun écrêtage,
+ * niveau perçu conservé.
+ */
+export function softLimitSample(sample: number): number {
+  const abs = Math.abs(sample);
+  if (!(abs > 0.89)) return sample;
+  return (
+    Math.sign(sample) *
+    (0.89 + 0.1 * Math.tanh((abs - 0.89) / 0.1))
+  );
+}
+
+export function applySoftLimiter(samples: Float32Array): Float32Array {
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = softLimitSample(samples[i]);
+  }
+  return samples;
+}
+
+/**
+ * Dérive douce piste/lecteur : l'ancien seek sec dès 0,35 s d'écart
+ * (vérifié toutes les 250 ms) produisait un saut audible. Ici :
+ * écart <= 0,12 s = rien ; écart modéré = micro-ajustement de vitesse
+ * borné (±4 %, hauteur préservée par preservesPitch côté lecteur) qui
+ * résorbe l'écart en quelques secondes sans saut ; grand écart
+ * (> 0,6 s, seek manuel / buffering long) = seek franc unique.
+ * diff > 0 : piste en avance -> ralentir ; diff < 0 : accélérer.
+ */
+export function driftCorrection(
+  audioTimeSec: number,
+  playerTimeSec: number
+): { action: "none" | "rate" | "seek"; rate: number } {
+  const diff = audioTimeSec - playerTimeSec;
+  if (!Number.isFinite(diff) || Math.abs(diff) <= 0.12) {
+    return { action: "none", rate: 1 };
+  }
+  if (Math.abs(diff) > 0.6) return { action: "seek", rate: 1 };
+  const adjust = Math.min(0.04, Math.abs(diff) * 0.06);
+  return { action: "rate", rate: diff > 0 ? 1 - adjust : 1 + adjust };
 }
