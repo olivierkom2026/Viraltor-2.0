@@ -321,7 +321,28 @@ export function VideoWorkspaceModal({
   // par les routes doublage : jamais d'échec silencieux sans message
   // (retest 28/12 : retour au bouton Doubler sans aucune explication).
   // Mécanique commune à toutes les langues, messages traduits (i18n).
-  const lastDubFailureRef = useRef<"quota" | "network" | "unavailable" | null>(null);
+  // Taxonomie prouvée (31/12/2026) : seul quota_daily = crédits
+  // journaliers épuisés (terminal). rate_limit_minute / permission
+  // ont leurs messages propres et ne bloquent pas définitivement.
+  type DubFailure =
+    | "quota_daily"
+    | "rate_limit_minute"
+    | "permission"
+    | "network"
+    | "unavailable";
+  const lastDubFailureRef = useRef<DubFailure | null>(null);
+  const currentDubFailure = (): DubFailure | null => lastDubFailureRef.current;
+  const noteDubFailureReason = (reason: unknown) => {
+    if (
+      reason === "quota_daily" ||
+      reason === "rate_limit_minute" ||
+      reason === "permission" ||
+      reason === "network" ||
+      reason === "unavailable"
+    ) {
+      lastDubFailureRef.current = reason;
+    }
+  };
   // Plages de script réellement générées (recalage si la lecture les dépasse)
   const coveredRangesRef = useRef<{ start: number; end: number }[]>([]);
   const dubScriptDoneRef = useRef(false);
@@ -697,11 +718,15 @@ export function VideoWorkspaceModal({
 
   function dubFailureMessage(lang: string = dubLangRef.current): string {
     const d = getDict(lang);
-    return lastDubFailureRef.current === "quota"
+    return lastDubFailureRef.current === "quota_daily"
       ? d.dubQuotaMsg
-      : lastDubFailureRef.current === "network"
-        ? d.dubNetworkMsg
-        : d.dubErrorMsg;
+      : lastDubFailureRef.current === "rate_limit_minute"
+        ? d.dubRateLimitMsg
+        : lastDubFailureRef.current === "permission"
+          ? d.dubPermissionMsg
+          : lastDubFailureRef.current === "network"
+            ? d.dubNetworkMsg
+            : d.dubErrorMsg;
   }
   function showDubError(message: string, lang: string) {
     setDubErrorLang(lang);
@@ -753,9 +778,7 @@ export function VideoWorkspaceModal({
           failedAudioRef.current.add(key);
           try {
             const j = (await res.json()) as { reason?: string };
-            if (j.reason === "quota" || j.reason === "network" || j.reason === "unavailable") {
-              lastDubFailureRef.current = j.reason;
-            }
+            noteDubFailureReason(j.reason);
           } catch { /* raison illisible : message générique */ }
           return null;
         }
@@ -1425,7 +1448,7 @@ export function VideoWorkspaceModal({
       }
     };
     const noteQuotaTerminal = () => {
-      if (lastDubFailureRef.current === "quota") quotaTerminal = true;
+      if (lastDubFailureRef.current === "quota_daily") quotaTerminal = true;
       if (quotaTerminal) showQuotaStoppedDuringPlayback();
       return quotaTerminal;
     };
@@ -1919,13 +1942,11 @@ export function VideoWorkspaceModal({
                 if (!res.ok) {
                   try {
                     const j = (await res.clone().json()) as { reason?: string };
-                    if (j.reason === "quota" || j.reason === "network" || j.reason === "unavailable") {
-                      lastDubFailureRef.current = j.reason;
-                    }
+                    noteDubFailureReason(j.reason);
                   } catch { /* ignore */ }
                   // Retry unique après pause, sauf quota épuisé :
                   // réessayer brûlerait les crédits gratuits.
-                  if (lastDubFailureRef.current === "quota") {
+                  if (lastDubFailureRef.current === "quota_daily") {
                     noteQuotaTerminal();
                     batchIdx = batches.length;
                     failedTranslateRanges.push({
@@ -2201,11 +2222,9 @@ export function VideoWorkspaceModal({
           if (res && !res.ok) {
             try {
               const j = (await res.clone().json()) as { reason?: string };
-              if (j.reason === "quota" || j.reason === "network" || j.reason === "unavailable") {
-                lastDubFailureRef.current = j.reason;
-              }
+              noteDubFailureReason(j.reason);
             } catch { /* ignore */ }
-            if (lastDubFailureRef.current === "quota") { noteQuotaTerminal(); break; }
+            if (currentDubFailure() === "quota_daily") { noteQuotaTerminal(); break; }
           }
           if (quotaTerminal) break;
           if (tryChunk === 0) await new Promise((r) => setTimeout(r, 1200));
@@ -2545,7 +2564,8 @@ export function VideoWorkspaceModal({
           attempt === 0 &&
           okAudioCount === 0 &&
           !switchFallbackRef.current &&
-          lastDubFailureRef.current !== "quota"
+          currentDubFailure() !== "quota_daily" &&
+          currentDubFailure() !== "permission"
         ) {
           // Purger les échecs TTS mémorisés pour repartir proprement
           failedAudioRef.current.clear();
