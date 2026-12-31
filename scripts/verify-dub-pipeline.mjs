@@ -13,7 +13,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
 writeFileSync(join(dir, "dub-pipeline.mjs"), outputText);
-const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec } =
+const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec, splitSpeechHoleWindows, startFailFast, scriptWindowTimeoutMs, dubErrorStateCoherent } =
   await import(join(dir, "dub-pipeline.mjs"));
 
 const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, speakerId: "S1", ...extra });
@@ -107,5 +107,23 @@ const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, s
 {
   assert.ok(pipelineProgressPct({ scriptRatio: 0.8, voiceRatio: 1, assemblyDone: true }) < 100);
   assert.ok(pipelineProgressPct({ scriptRatio: 1, voiceRatio: 0.9, assemblyDone: true }) < 100);
+}
+// Début figé (Kevin 31/12) : tête 30 s max, échec rapide, état cohérent
+{
+  assert.deepEqual(
+    splitSpeechHoleWindows({ start: 0, end: 61, kind: "head" }).map((w) => [w.start, w.end]),
+    [[0, 30], [30, 60], [60, 61]]
+  );
+  assert.deepEqual(
+    splitSpeechHoleWindows({ start: 10, end: 130, kind: "gap" }).map((w) => [w.start, w.end]),
+    [[10, 70], [70, 130]]
+  );
+  assert.equal(startFailFast({ focusWindowTried: true, focusWindowStillFailed: true, failureReason: "network" }), true);
+  assert.equal(startFailFast({ focusWindowTried: true, focusWindowStillFailed: true, failureReason: null }), true);
+  assert.equal(startFailFast({ focusWindowTried: true, focusWindowStillFailed: true, failureReason: "rate_limit_minute" }), false);
+  assert.equal(startFailFast({ focusWindowTried: true, focusWindowStillFailed: false, failureReason: "network" }), false);
+  assert.ok(scriptWindowTimeoutMs(true) <= 55000);
+  assert.deepEqual(dubErrorStateCoherent({ hasError: true, loading: false }), { showRetry: true, showPreparing: false });
+  assert.deepEqual(dubErrorStateCoherent({ hasError: false, loading: true }), { showRetry: false, showPreparing: true });
 }
 console.log("verify-dub-pipeline OK");

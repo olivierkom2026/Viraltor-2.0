@@ -140,6 +140,58 @@ export function speechCoverageHoles(
   return holes;
 }
 
+/**
+ * Découpage des fenêtres de réanalyse d'un trou de parole.
+ * Tête : 30 s max (fenêtre de démarrage prouvée ; 0-61 s en focusStart
+ * faisait sauter le début au modèle et tronquait le JSON, Kevin 31/12).
+ * Autres trous : 60 s, inchangés.
+ */
+export function splitSpeechHoleWindows(
+  hole: SpeechHole
+): { start: number; end: number; kind: SpeechHole["kind"] }[] {
+  const step = hole.kind === "head" ? 30 : 60;
+  const windows: { start: number; end: number; kind: SpeechHole["kind"] }[] = [];
+  for (let start = hole.start; start < hole.end; start += step) {
+    windows.push({ start, end: Math.min(hole.end, start + step), kind: hole.kind });
+  }
+  return windows;
+}
+
+/**
+ * Budget d'échec rapide du début : la fenêtre de démarrage tentée
+ * (2 essais bornés dans la boucle) et toujours en échec, hors limite
+ * par minute prouvée, = conclure tout de suite. Jamais 6 rounds
+ * aveugles qui figent la préparation à 0 % pendant 11 minutes.
+ */
+export function startFailFast(args: {
+  focusWindowTried: boolean;
+  focusWindowStillFailed: boolean;
+  failureReason: string | null;
+}): boolean {
+  if (!args.focusWindowTried || !args.focusWindowStillFailed) return false;
+  return args.failureReason !== "rate_limit_minute";
+}
+
+/** Timeout client aligné sur la route (maxDuration 60 s) : jamais 2x60 s. */
+export function scriptWindowTimeoutMs(focusStart: boolean): number {
+  return focusStart ? 55000 : 65000;
+}
+
+/**
+ * État cohérent erreur/préparation : un message « Réessaie » implique
+ * préparation fermée et bouton Réessayer visible et actif ; une
+ * préparation en cours n'affiche aucun message d'erreur.
+ */
+export function dubErrorStateCoherent(args: {
+  hasError: boolean;
+  loading: boolean;
+}): { showRetry: boolean; showPreparing: boolean } {
+  return {
+    showRetry: args.hasError && !args.loading,
+    showPreparing: args.loading && !args.hasError,
+  };
+}
+
 export function isSpeechCoverageComplete(
   segments: PipelineSegment[],
   totalSec: number,
