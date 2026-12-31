@@ -17,11 +17,13 @@ export function AuthModal({
   onClose,
   uiLang,
   initialMode = "signin",
+  externalError = null,
 }: {
   open: boolean;
   onClose: () => void;
   uiLang: string;
   initialMode?: AuthMode;
+  externalError?: string | null;
 }) {
   const d = getAuthDict(uiLang);
   const configured = isSupabaseConfigured();
@@ -38,6 +40,10 @@ export function AuthModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (externalError) setError(externalError);
+  }, [externalError]);
   // Détection en direct côté Supabase (/auth/v1/settings) : dès que Google
   // est activé dans Supabase Dashboard, le bouton s'active instantanément
   // sans redéploiement Vercel.

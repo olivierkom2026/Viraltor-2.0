@@ -175,6 +175,7 @@ export default function ViraltorWorkspacePage() {
   const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<ViraltorUserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authExternalError, setAuthExternalError] = useState<string | null>(null);
 
   const [query, setQuery] = useState("");
   const [selectedLang, setSelectedLang] = useState<string>("original");
@@ -210,6 +211,30 @@ export default function ViraltorWorkspacePage() {
   useEffect(() => {
     const detected = detectBrowserLang();
     if (detected) setUiLang(detected);
+
+    // Afficher toute erreur OAuth/Email revenue dans l'URL (ne jamais échouer en silence)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const authErr = params.get("auth_error") || params.get("error");
+      const authMsg = params.get("msg") || params.get("error_description");
+      if (authErr || authMsg) {
+        setAuthExternalError(authMsg || authErr);
+        setAuthModalOpen(true);
+        params.delete("auth_error");
+        params.delete("error");
+        params.delete("error_code");
+        params.delete("error_description");
+        params.delete("msg");
+        const cleanQs = params.toString();
+        window.history.replaceState(
+          {},
+          "",
+          window.location.pathname + (cleanQs ? `?${cleanQs}` : "")
+        );
+      }
+    } catch {
+      // ignore
+    }
     let initialSearches: SearchHistoryEntry[] = [];
     let initialWatches: WatchHistoryEntry[] = [];
     let initialSaved: ViraltorVideoResult[] = [];
@@ -1578,8 +1603,12 @@ export default function ViraltorWorkspacePage() {
       {/* === MODAL AUTHENTIFICATION SUPABASE === */}
       <AuthModal
         open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthExternalError(null);
+        }}
         uiLang={uiLang}
+        externalError={authExternalError}
       />
 
       {/* === LECTEUR INTÉGRÉ VIRALTOR + FICHE IA + AUDIO/DOUBLAGE + TUTEUR Q&A === */}
