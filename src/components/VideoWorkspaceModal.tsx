@@ -66,6 +66,7 @@ import {
   scriptWindowTimeoutMs,
   speechCoverageHoles,
   splitSpeechHoleWindows,
+  headWindowTerminal,
   startFailFast,
   type SilenceRange,
 } from "@/lib/viraltor/dub-pipeline";
@@ -323,6 +324,7 @@ export function VideoWorkspaceModal({
   const dubActiveRef = useRef(false);
   const dubAbortRef = useRef(false);
   const dubRunRef = useRef(0);
+  const dubRunAbortRef = useRef<AbortController | null>(null);
   // Pause de recalage pendant la préparation (jamais confondue avec une pause utilisateur)
   const bufferingRef = useRef(false);
   // Fermeture du lecteur : bloque toute voix en attente de génération
@@ -685,6 +687,8 @@ export function VideoWorkspaceModal({
 
   function stopDubbing(unmuteOriginal = true) {
     dubAbortRef.current = true;
+    dubRunAbortRef.current?.abort();
+    dubRunAbortRef.current = null;
     dubActiveRef.current = false;
     dubModeRef.current = false;
     // Coupe les voix créées, SAUF la piste assemblée conservée pour
@@ -783,7 +787,8 @@ export function VideoWorkspaceModal({
     segIndex: number,
     segments: DubSegment[],
     profile: SpeakerProfile | null,
-    lang: string = dubLangRef.current
+    lang: string = dubLangRef.current,
+    signal?: AbortSignal
   ): Promise<string | null> {
     const seg = segments[segIndex];
     if (!seg) return Promise.resolve(null);
@@ -806,6 +811,7 @@ export function VideoWorkspaceModal({
       try {
         const res = await fetch("/api/dubbing/tts", {
           method: "POST",
+          signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             text: seg.text,
@@ -1126,7 +1132,12 @@ export function VideoWorkspaceModal({
       return;
     }
     const runId = ++dubRunRef.current;
-    const alive = () => !dubAbortRef.current && dubRunRef.current === runId;
+    const runController = new AbortController();
+    dubRunAbortRef.current?.abort();
+    dubRunAbortRef.current = runController;
+    const runSignal = runController.signal;
+    const alive = () =>
+      !dubAbortRef.current && !runSignal.aborted && dubRunRef.current === runId;
     dubAbortRef.current = false;
     // Purge de tout état périmé d'un run/langue précédent AVANT le
     // tampon : un segment FR ultérieur déjà en mémoire ne doit jamais
@@ -1285,6 +1296,7 @@ export function VideoWorkspaceModal({
     // jamais d'activation dans l'anglais seul ni de retry automatique
     // qui brûlerait les crédits gratuits (Kevin cd2cfb1).
     let startHoleFailed = false;
+    let retryStarted = false;
     // État quota TERMINAL (retest 28/12 : préparation figée à 0 %
     // indéfiniment, aucun Réessayer) : dès qu'un quota est signalé,
     // plus aucun appel, worker, battement ni retry automatique ;
@@ -1512,7 +1524,7 @@ export function VideoWorkspaceModal({
           lang,
           profile.speakers
         );
-        const url = await getSegmentAudioUrl(i, allSegments, profile, lang);
+        const url = await getSegmentAudioUrl(i, allSegments, profile, lang, runSignal);
         if (noteQuotaTerminal()) {
           // Quota pendant la lecture : préparation arrière-plan
           // arrêtée, lecture en cache conservée, état quota affiché
@@ -1548,6 +1560,7 @@ export function VideoWorkspaceModal({
               try {
                 const resShort = await fetch("/api/dubbing/translate-batch", {
                   method: "POST",
+                  signal: runSignal,
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     batch: [{
@@ -1685,6 +1698,7 @@ export function VideoWorkspaceModal({
               try {
                 const res = await fetch("/api/dubbing/translate-batch", {
                   method: "POST",
+                  signal: runSignal,
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     batch: batch.map((seg) => ({
@@ -1717,6 +1731,7 @@ export function VideoWorkspaceModal({
                   if (!alive()) return;
                   const retry = await fetch("/api/dubbing/translate-batch", {
                     method: "POST",
+                    signal: runSignal,
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       batch: batch.map((seg) => ({
@@ -1946,7 +1961,7 @@ export function VideoWorkspaceModal({
             res = await fetch("/api/dubbing/script", {
               method: "POST",
               // Timeout client : jamais une préparation figée sans fin.
-              signal: AbortSignal.timeout(scriptWindowTimeoutMs(win.focusStart)),
+              signal: AbortSignal.any([runSignal, AbortSignal.timeout(scriptWindowTimeoutMs(win.focusStart))]),
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 videoId: video.videoId,
@@ -2092,6 +2107,32 @@ export function VideoWorkspaceModal({
           // Échecs répétés sans aucun segment : inutile d'épuiser le quota
           // sur toutes les tranches d'une vidéo longue.
           if (allSegments.length === 0 && stillFailed.length >= 3) break;
+        }
+        // TERMINAL IMMÉDIAT dès la fenêtre de tête terminée (Kevin
+        // 31/12 : message <45 s puis figé 13 % cinq minutes, aucun
+        // Réessayer actif) : jamais attendre la fin du round ni les
+        // autres tranches/workers. Abort + état fermé dans le catch.
+        if (
+          win.focusStart &&
+          round === 0 &&
+          !activated &&
+          headWindowTerminal({
+            isHeadWindow: true,
+            headHoleSec: startCoverageHoleSec(
+              allSegments,
+              startPos,
+              dubBufferTargetSec(
+                totalSec,
+                detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
+              )
+            ),
+            windowFailed: stillFailed.some((w) => w.focusStart),
+            failureReason: lastDubFailureRef.current,
+          })
+        ) {
+          startHoleFailed = true;
+          runController.abort();
+          throw new Error(getDict(lang).dubStartCoverageMsg);
         }
         }
         // ÉCHEC RAPIDE du début (Kevin 18e4f86 : 90 % figé pendant
@@ -2326,7 +2367,11 @@ export function VideoWorkspaceModal({
       setDubPreparingMore(false);
       switchFallbackRef.current = null;
     } catch (e) {
-      if (alive() && !activated && noteQuotaTerminal()) {
+      // État terminal unique : workers/fetch du run annulés dès
+      // l'échec, aucun état contradictoire message + préparation.
+      const wasAlive = dubRunRef.current === runId && !closedRef.current;
+      runController.abort();
+      if (wasAlive && !activated && noteQuotaTerminal()) {
         // Sortie terminale quota : battement arrêté, run clos (workers
         // stoppés par quotaTerminal + runId), overlay fermé, message
         // honnête + Réessayer visible, cache conservé, aucun retry
@@ -2351,7 +2396,7 @@ export function VideoWorkspaceModal({
             setTimeout(() => applyDucking(), 1000);
           } catch { /* ignore */ }
         }
-      } else if (alive() && !activated && startHoleFailed) {
+      } else if (wasAlive && !activated && startHoleFailed) {
         // Trou de début persistant : message honnête, vidéo EN PAUSE
         // à la position de lancement (jamais relancée dans l'anglais
         // seul), aucun retry automatique, Réessayer manuel visible.
@@ -2365,7 +2410,7 @@ export function VideoWorkspaceModal({
             ytPlayerRef.current?.pauseVideo();
           } catch { /* ignore */ }
         }
-      } else if (alive() && !activated) {
+      } else if (wasAlive && !activated) {
         if (
           attempt === 0 &&
           okAudioCount === 0 &&
@@ -2375,6 +2420,7 @@ export function VideoWorkspaceModal({
         ) {
           // Purger les échecs TTS mémorisés pour repartir proprement
           failedAudioRef.current.clear();
+          retryStarted = true;
           // Retry automatique silencieux, une fois, avant l'erreur.
           await startDubbing(lang, 1, startPos);
           return;
@@ -2466,7 +2512,11 @@ export function VideoWorkspaceModal({
         // (il continuait à mettre à jour un statut invisible) et
         // sortir de l'overlay. Le message d'erreur, lui, reste visible.
         clearInterval(progressTimer);
-        if (alive()) {
+        // Fermer TOUJOURS l'état de ce run, même si dubRunRef a été
+        // incrémenté dans le catch (alive() faux sautait la fermeture :
+        // bouton désactivé figé sans Réessayer actif, Kevin 31/12).
+        // Sauf si un run plus récent prépare déjà (retry silencieux).
+        if (!retryStarted) {
           setDubLoading(false);
           setDubPreparingMore(false);
         }
