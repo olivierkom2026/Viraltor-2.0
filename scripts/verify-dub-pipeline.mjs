@@ -13,7 +13,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
 writeFileSync(join(dir, "dub-pipeline.mjs"), outputText);
-const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt } =
+const { canonicalizeTimeline, dubDifficulty, pipelineProgressPct, durationBudget, measuredPlacement, captionAt, speechCoverageHoles, isSpeechCoverageComplete, realDurationSec, activationStartSec } =
   await import(join(dir, "dub-pipeline.mjs"));
 
 const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, speakerId: "S1", ...extra });
@@ -28,7 +28,7 @@ const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, s
   for (let i = 1; i < tl.segments.length; i++)
     assert.ok(tl.segments[i].startSec >= tl.segments[i - 1].endSec);
   assert.ok(Object.isFrozen(tl.segments[0]));
-  assert.equal(tl.complete, true); // début 0, fin 28 >= 30-20
+  assert.equal(tl.complete, true); // début 0, queue 2 s seulement
 }
 // Trou de début / fin tronquée : pas complet, trou franc signalé
 {
@@ -80,5 +80,32 @@ const seg = (startSec, endSec, text, extra = {}) => ({ startSec, endSec, text, s
   assert.equal(captionAt(tl.segments, 2)?.text, "Un");
   assert.equal(captionAt(tl.segments, 8), null);
   assert.equal(captionAt(tl.segments, 12)?.text, "Deux");
+}
+
+// Couverture parole complète : queue de 20 s / trou interne = incomplet
+{
+  assert.equal(isSpeechCoverageComplete([seg(0, 10, "a"), seg(10, 20, "b")], 40), false);
+  assert.equal(speechCoverageHoles([seg(0, 10, "a"), seg(30, 40, "b")], 40)[0].kind, "gap");
+  assert.equal(speechCoverageHoles([seg(8, 18, "a")], 18)[0].kind, "head");
+  assert.equal(isSpeechCoverageComplete([seg(0, 9, "a"), seg(9, 18, "b")], 18), true);
+  // Silence confirmé par réanalyse ciblée : trou accepté, pas inventé
+  assert.equal(
+    isSpeechCoverageComplete([seg(0, 10, "a"), seg(30, 40, "b")], 40, [{ start: 10, end: 30 }]),
+    true
+  );
+  assert.equal(isSpeechCoverageComplete([], 18), false);
+}
+// Durée réelle Short + activation au début de parole
+{
+  assert.equal(realDurationSec(18, 0), 18);
+  assert.equal(realDurationSec(0, 53), 53);
+  assert.equal(activationStartSec(1.2, undefined), 0);
+  assert.equal(activationStartSec(1.2, 2), 0);
+  assert.equal(activationStartSec(1.2, 90), 90);
+}
+// 100 % préparation seulement couverture + voix + assemblage prouvés
+{
+  assert.ok(pipelineProgressPct({ scriptRatio: 0.8, voiceRatio: 1, assemblyDone: true }) < 100);
+  assert.ok(pipelineProgressPct({ scriptRatio: 1, voiceRatio: 0.9, assemblyDone: true }) < 100);
 }
 console.log("verify-dub-pipeline OK");

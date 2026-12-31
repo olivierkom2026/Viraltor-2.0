@@ -87,12 +87,88 @@ export function canonicalizeTimeline<T extends PipelineSegment>(
   const lastEndSec = out.length ? out[out.length - 1].endSec : 0;
   return {
     segments: out.map((s) => Object.freeze(s)),
-    complete:
-      out.length > 0 && firstStartSec <= 10 && lastEndSec >= totalSec - 20,
+    complete: speechCoverageHoles(out, totalSec).length === 0,
     firstStartSec,
     lastEndSec,
     gaps,
   };
+}
+
+
+export type SpeechHole = { start: number; end: number; kind: "head" | "gap" | "tail" };
+export type SilenceRange = { start: number; end: number };
+
+/**
+ * Trous de parole NON prouvés (Olivier 31/12 : 100 % affiché alors que
+ * des séquences de parole n'étaient pas doublées). L'ancien critère
+ * acceptait un dernier segment à totalSec-20 et ignorait les trous.
+ * Ici : tête > 2,5 s, trou interne > 6 s ou queue > 2,5 s = trou à
+ * régénérer de façon ciblée, sauf si une réanalyse ciblée a confirmé
+ * le silence sur exactement cette plage (verifiedSilence).
+ */
+export function speechCoverageHoles(
+  segments: PipelineSegment[],
+  totalSec: number,
+  verifiedSilence: SilenceRange[] = []
+): SpeechHole[] {
+  if (!(totalSec > 0)) return [{ start: 0, end: 0, kind: "head" }];
+  const sorted = [...segments]
+    .filter((seg) => seg && seg.text?.trim() && seg.endSec > seg.startSec)
+    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+  const holes: SpeechHole[] = [];
+  const verified = (start: number, end: number) =>
+    verifiedSilence.some((r) => r.start <= start + 0.5 && r.end >= end - 0.5);
+  if (sorted.length === 0) {
+    if (!verified(0, totalSec)) holes.push({ start: 0, end: totalSec, kind: "head" });
+    return holes;
+  }
+  const first = sorted[0];
+  if (first.startSec > 2.5 && !verified(0, first.startSec)) {
+    holes.push({ start: 0, end: first.startSec, kind: "head" });
+  }
+  let prevEnd = first.endSec;
+  for (let i = 1; i < sorted.length; i++) {
+    const seg = sorted[i];
+    if (seg.startSec - prevEnd > 6 && !verified(prevEnd, seg.startSec)) {
+      holes.push({ start: prevEnd, end: seg.startSec, kind: "gap" });
+    }
+    prevEnd = Math.max(prevEnd, seg.endSec);
+  }
+  if (totalSec - prevEnd > 2.5 && !verified(prevEnd, totalSec)) {
+    holes.push({ start: prevEnd, end: totalSec, kind: "tail" });
+  }
+  return holes;
+}
+
+export function isSpeechCoverageComplete(
+  segments: PipelineSegment[],
+  totalSec: number,
+  verifiedSilence: SilenceRange[] = []
+): boolean {
+  return segments.length > 0 && speechCoverageHoles(segments, totalSec, verifiedSilence).length === 0;
+}
+
+/** Durée RÉELLE : aucun plancher artificiel (un Short de 18 s reste 18 s). */
+export function realDurationSec(playerSec: number, labelSec: number): number {
+  if (Number.isFinite(playerSec) && playerSec > 0) return playerSec;
+  if (Number.isFinite(labelSec) && labelSec > 0) return labelSec;
+  return 240;
+}
+
+/**
+ * Position d'activation : lancement explicite sans position demandée =
+ * début de la vidéo (toute la parole doublée, jamais l'original du
+ * début puis la voix en retard). Position demandée proche du début de
+ * parole = retour à 0 pour ne manquer aucune première réplique.
+ * Position demandée en cours de vidéo (bascule de langue) = conservée.
+ */
+export function activationStartSec(
+  firstSpeechStartSec: number,
+  requestedPos?: number
+): number {
+  if (requestedPos === undefined || !Number.isFinite(requestedPos)) return 0;
+  if (requestedPos <= Math.max(0, firstSpeechStartSec) + 2) return 0;
+  return Math.max(0, requestedPos);
 }
 
 export type DubDifficulty = {
@@ -160,7 +236,9 @@ export function pipelineProgressPct(args: {
     clamp(args.scriptRatio) * 30 +
     clamp(args.voiceRatio) * 55 +
     (args.assemblyDone ? 15 : 0);
-  return args.assemblyDone ? 100 : Math.min(99, Math.floor(pct));
+  const provenComplete =
+    args.assemblyDone && clamp(args.scriptRatio) >= 1 && clamp(args.voiceRatio) >= 1;
+  return provenComplete ? 100 : Math.min(99, Math.floor(pct));
 }
 
 /** Budget de durée d'une réplique : ~2,3 mots/s en doublage naturel. */
