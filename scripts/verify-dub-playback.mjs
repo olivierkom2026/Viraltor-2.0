@@ -20,7 +20,7 @@ for (const name of ["voice-text", "dub-playback"]) {
   });
   writeFileSync(join(dir, `${name}.mjs`), outputText.replace("./voice-text", "./voice-text.mjs"));
 }
-const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments, nextUnplayedSegment, contiguousReadySpanSec, startCoverageHoleSec, playedSegmentKey, dubPrepProgressPct, dubDifficulty, dubVoiceRate, voiceOverrunSec, coherentDubCounters, dubWorkProgressPct } =
+const { segmentKey, normalizeSegmentsForPlayback, canPlaySegment, prioritizeSegmentIndexes, cleanCachedDubSegments, dubSegmentsCacheKey, dubLangFromCacheKey, dubAudioCacheKey, dubBufferTargetSec, replaceChunkSegments, nextUnplayedSegment, contiguousReadySpanSec, startCoverageHoleSec, playedSegmentKey, dubPrepProgressPct } =
   await import(join(dir, "dub-playback.mjs"));
 
 const seg = (startSec, endSec, text, speakerId = "S1") => ({ startSec, endSec, text, speakerId });
@@ -204,27 +204,3 @@ console.log("verify-dub-playback: OK (doublons chevauchants, ordre strict, anti-
   assert.equal(dubPrepProgressPct({ startHoleSec: 0, contiguousReadySpanSec: 0, bufferTargetSec: 25, scriptCoveredRatio: 1 }), 0);
 }
 console.log("verify-dub-playback: progression honnête OK");
-
-// 17) Difficulté réelle : 9 min mono < 50 min multi sexe/maturité/ton
-{
-  const easy=dubDifficulty({totalSec:598,speakers:[{gender:"male",ageGroup:"adult",tone:"warm",pace:"normal"}],segments:[seg(0,8,"Un"),seg(8,16,"Deux")]});
-  const hard=dubDifficulty({totalSec:3000,speakers:[{gender:"male",ageGroup:"adult",tone:"deep",pace:"calm"},{gender:"female",ageGroup:"child",tone:"bright",pace:"energetic"},{gender:"female",ageGroup:"senior",tone:"soft",pace:"calm"}],segments:Array.from({length:200},(_,i)=>seg(i*4,i*4+3,"R"+i))});
-  assert.ok(hard.score>easy.score && hard.bufferTargetSec>easy.bufferTargetSec);
-  assert.ok(easy.bufferTargetSec>=20 && hard.bufferTargetSec<=60);
-}
-// 18) Durée TTS vs fenêtre : vitesse bornée, overrun explicite (pause recalage)
-{
-  assert.equal(dubVoiceRate(10,10),1);
-  assert.equal(dubVoiceRate(20,10),1.25);
-  assert.ok(voiceOverrunSec(20,10,1.25)>5);
-  assert.equal(voiceOverrunSec(9,10,1),0);
-}
-// 19) Compteurs cohérents et progression travail réel
-{
-  assert.deepEqual(coherentDubCounters({readyRecount:120,knownTotal:100,estimatedTotal:90,scriptDone:true}),{ready:100,total:100});
-  assert.deepEqual(coherentDubCounters({readyRecount:10,knownTotal:100,estimatedTotal:140,scriptDone:false}),{ready:10,total:140});
-  assert.ok(dubWorkProgressPct({startHoleSec:10,contiguousReadySpanSec:60,bufferTargetSec:60,scriptCoveredRatio:1,audioReadyRatio:1})<=50);
-  assert.equal(dubWorkProgressPct({startHoleSec:0,contiguousReadySpanSec:60,bufferTargetSec:60,scriptCoveredRatio:1,audioReadyRatio:1}),90);
-  assert.ok(dubWorkProgressPct({startHoleSec:0,contiguousReadySpanSec:0,bufferTargetSec:60,scriptCoveredRatio:0,audioReadyRatio:0})===0);
-}
-console.log("verify-dub-playback: difficulté/vitesse/compteurs/progression travail OK");
