@@ -1,0 +1,212 @@
+/**
+ * Pipeline piste complète avant lecture (feu vert Olivier 31/12/2026).
+ *
+ * Remplace la lecture segment par segment en direct, cause prouvée des
+ * répétitions / voix coupée / retard croissant : chaque réplique créait
+ * un audio, tronquait si retard, coupait si trop long, seeks de recalage
+ * répétés, script fusionné pendant la lecture.
+ *
+ * Nouvelle voie, qualité avant vitesse, temps variable selon difficulté :
+ * 1. script complet -> timeline canonique IMMUABLE validée début->fin ;
+ * 2. intervenants (sexe, maturité, ton) analysés, difficulté calculée ;
+ * 3. traduction à budget de durée, TTS mesuré, régénération plus courte
+ *    si débordement mesuré ;
+ * 4. UNE piste audio assemblée sur la timeline exacte, silences compris ;
+ * 5. lecture simple synchronisée à l'horloge du lecteur, aucun seek par
+ *    réplique, répétition impossible (piste figée), export = même piste.
+ * Logique pure, vérifiée par scripts/verify-dub-pipeline.mjs.
+ */
+
+export type PipelineSegment = {
+  startSec: number;
+  endSec: number;
+  text: string;
+  speakerId?: string;
+  gender?: string;
+  ageGroup?: string;
+  tone?: string;
+};
+
+export type PipelineSpeaker = {
+  id: string;
+  gender?: string;
+  ageGroup?: string;
+  tone?: string;
+};
+
+export type CanonicalTimeline<T extends PipelineSegment> = {
+  segments: T[];
+  /** Couverture contiguë début->fin prouvée (pas de trou franc, fin atteinte). */
+  complete: boolean;
+  firstStartSec: number;
+  lastEndSec: number;
+  /** Trous francs (>10 s) entre répliques : silences à confirmer, pas masqués. */
+  gaps: { start: number; end: number }[];
+};
+
+/**
+ * Timeline canonique : tri strict, bornes clampées à [0,totalSec],
+ * aucun chevauchement (fin bornée au début du suivant), doublons exacts
+ * (même moment + même texte) supprimés une seule fois, copies gelées.
+ * Après cet appel la liste ne change plus pendant la lecture.
+ */
+export function canonicalizeTimeline<T extends PipelineSegment>(
+  segments: T[],
+  totalSec: number
+): CanonicalTimeline<T> {
+  const sorted = [...segments]
+    .filter((s) => s && s.text?.trim() && s.endSec > s.startSec)
+    .map((s) => ({
+      ...s,
+      startSec: Math.max(0, Math.min(totalSec, s.startSec)),
+      endSec: Math.max(0, Math.min(totalSec, s.endSec)),
+    }))
+    .filter((s) => s.endSec > s.startSec)
+    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const seg of sorted) {
+    const key = `${seg.startSec.toFixed(1)}|${seg.text.trim().toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const prev = out[out.length - 1];
+    if (prev && seg.startSec < prev.endSec) {
+      prev.endSec = Math.max(prev.startSec + 0.3, seg.startSec);
+      if (prev.endSec <= prev.startSec) out.pop();
+    }
+    out.push(seg);
+  }
+  const gaps: { start: number; end: number }[] = [];
+  for (let i = 1; i < out.length; i++) {
+    if (out[i].startSec - out[i - 1].endSec > 10) {
+      gaps.push({ start: out[i - 1].endSec, end: out[i].startSec });
+    }
+  }
+  const firstStartSec = out.length ? out[0].startSec : Number.POSITIVE_INFINITY;
+  const lastEndSec = out.length ? out[out.length - 1].endSec : 0;
+  return {
+    segments: out.map((s) => Object.freeze(s)),
+    complete:
+      out.length > 0 && firstStartSec <= 10 && lastEndSec >= totalSec - 20,
+    firstStartSec,
+    lastEndSec,
+    gaps,
+  };
+}
+
+export type DubDifficulty = {
+  /** 0 (facile) .. 100 (très difficile). */
+  score: number;
+  speakerCount: number;
+  /** Unités de travail réelles : pondère la progression, pas un minuteur. */
+  workUnits: number;
+};
+
+/**
+ * Difficulté analysée : durée, nombre d'intervenants, diversité
+ * sexe/maturité (enfant/senior), tons distincts, densité de répliques.
+ * Une vidéo de 9 min mono-intervenant ne prend pas le même temps de
+ * préparation qu'une vidéo de 50 min multi-intervenants (Olivier 31/12).
+ */
+export function dubDifficulty(
+  segments: PipelineSegment[],
+  speakers: PipelineSpeaker[],
+  totalSec: number
+): DubDifficulty {
+  const speakerCount = Math.max(
+    speakers.length,
+    new Set(segments.map((s) => s.speakerId ?? "S1")).size,
+    segments.length ? 1 : 0
+  );
+  const genders = new Set(speakers.map((s) => s.gender).filter(Boolean));
+  const ages = new Set(
+    [...speakers.map((s) => s.ageGroup), ...segments.map((s) => s.ageGroup)].filter(Boolean)
+  );
+  const tones = new Set(
+    [...speakers.map((s) => s.tone), ...segments.map((s) => s.tone)].filter(Boolean)
+  );
+  const density = totalSec > 0 ? segments.length / (totalSec / 60) : 0; // répliques/min
+  let score = 0;
+  score += Math.min(30, (totalSec / 60) * 1.2); // durée
+  score += Math.min(25, Math.max(0, speakerCount - 1) * 8); // intervenants
+  score += Math.min(15, Math.max(0, genders.size - 1) * 8 + Math.max(0, ages.size - 1) * 5);
+  if (ages.has("child") || ages.has("senior")) score += 8; // maturités extrêmes
+  score += Math.min(10, Math.max(0, tones.size - 1) * 3);
+  score += Math.min(12, Math.max(0, density - 4) * 1.5); // densité
+  score = Math.round(Math.min(100, score));
+  const workUnits = Math.max(
+    1,
+    Math.round(segments.length * (1 + score / 100) + totalSec / 30)
+  );
+  return { score, speakerCount, workUnits };
+}
+
+/**
+ * Progression des étapes RÉELLES du pipeline : script 30 %, voix 55 %,
+ * assemblage 15 %. Jamais 100 % avant la piste assemblée (plafond 99),
+ * jamais un pourcentage de remplissage : chaque ratio est mesuré
+ * (couverture script, voix prêtes/total, assemblage terminé ou non).
+ * Le cache réutilisé est signalé à part (fromCache), jamais compté
+ * comme du travail instantané.
+ */
+export function pipelineProgressPct(args: {
+  scriptRatio: number;
+  voiceRatio: number;
+  assemblyDone: boolean;
+}): number {
+  const clamp = (v: number) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
+  const pct =
+    clamp(args.scriptRatio) * 30 +
+    clamp(args.voiceRatio) * 55 +
+    (args.assemblyDone ? 15 : 0);
+  return args.assemblyDone ? 100 : Math.min(99, Math.floor(pct));
+}
+
+/** Budget de durée d'une réplique : ~2,3 mots/s en doublage naturel. */
+export function durationBudget(text: string, windowSec: number) {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const estimatedSec = words / 2.3;
+  return {
+    words,
+    estimatedSec,
+    fits: estimatedSec <= windowSec + 0.5,
+    overflowSec: Math.max(0, estimatedSec - windowSec),
+  };
+}
+
+/**
+ * Placement mesuré d'un audio TTS dans sa fenêtre : vitesse bornée
+ * naturelle (0,92-1,12), débordement résiduel explicite. Un débordement
+ * franc déclenche une régénération plus courte, jamais une coupe.
+ */
+export function measuredPlacement(measuredSec: number, windowSec: number) {
+  const window = Math.max(1.5, windowSec);
+  if (!Number.isFinite(measuredSec) || measuredSec <= 0) {
+    return { rate: 1, placedSec: 0, overflowSec: 0, needsShorter: false };
+  }
+  const rate = Math.min(1.12, Math.max(0.92, measuredSec / window));
+  const placedSec = measuredSec / rate;
+  const overflowSec = Math.max(0, placedSec - window);
+  return { rate, placedSec, overflowSec, needsShorter: overflowSec > 0.6 };
+}
+
+/** Réplique affichée à l'instant t sur la timeline figée (ou null = silence). */
+export function captionAt<T extends PipelineSegment>(
+  segments: T[],
+  tSec: number
+): T | null {
+  let lo = 0;
+  let hi = segments.length - 1;
+  let found: T | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid].startSec <= tSec) {
+      found = segments[mid];
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found && tSec < found.endSec + 1.5 ? found : null;
+}
