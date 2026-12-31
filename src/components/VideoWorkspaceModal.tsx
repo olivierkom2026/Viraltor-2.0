@@ -55,11 +55,16 @@ import {
 } from "@/lib/viraltor/dub-playback";
 import { extendRegistryWithSegments, mergeSpeakers } from "@/lib/viraltor/speakers";
 import {
+  activationStartSec,
   canonicalizeTimeline,
   captionAt,
   dubDifficulty,
+  isSpeechCoverageComplete,
   measuredPlacement,
   pipelineProgressPct,
+  realDurationSec,
+  speechCoverageHoles,
+  type SilenceRange,
 } from "@/lib/viraltor/dub-pipeline";
 import {
   dubExportFilename,
@@ -366,12 +371,20 @@ export function VideoWorkspaceModal({
   // Piste doublée ASSEMBLÉE (pipeline piste complète avant lecture,
   // Olivier 31/12) : une seule piste figée synchronisée à l'horloge du
   // lecteur, export = même piste. Jamais de lecture segment par segment.
-  const assembledTrackRef = useRef<{
+  type AssembledDubTrack = {
     url: string;
     lang: string;
     totalSec: number;
     segmentCount: number;
-  } | null>(null);
+    segments: DubSegment[];
+    profile: SpeakerProfile | null;
+    firstStartSec: number;
+  };
+  const assembledTrackRef = useRef<AssembledDubTrack | null>(null);
+  // Piste assemblée conservée par langue (Olivier 31/12) : désactiver
+  // puis réactiver dans la même langue réutilise immédiatement la
+  // piste, sans recharger ni régénérer ; replay = même piste réarmée.
+  const assembledTracksByLangRef = useRef<Map<string, AssembledDubTrack>>(new Map());
   const switchFallbackRef = useRef<{
     lang: string;
     segments: DubSegment[];
@@ -671,9 +684,13 @@ export function VideoWorkspaceModal({
     dubAbortRef.current = true;
     dubActiveRef.current = false;
     dubModeRef.current = false;
-    // Coupe TOUTES les voix créées, pas seulement la dernière référencée
-    liveAudioRef.current.forEach(killAudio);
+    // Coupe les voix créées, SAUF la piste assemblée conservée pour
+    // réactivation même langue / replay sans rechargement (pause seule).
+    liveAudioRef.current.forEach((a) => {
+      if (a !== audioElRef.current) killAudio(a);
+    });
     liveAudioRef.current.clear();
+    if (audioElRef.current) liveAudioRef.current.add(audioElRef.current);
     dubRunRef.current += 1;
     setDubActive(false);
     setDubLoading(false);
@@ -690,8 +707,7 @@ export function VideoWorkspaceModal({
     bufferingRef.current = false;
     lastTimeRef.current = 0;
     if (audioElRef.current) {
-      killAudio(audioElRef.current);
-      audioElRef.current = null;
+      try { audioElRef.current.pause(); } catch { /* ignore */ }
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -706,6 +722,10 @@ export function VideoWorkspaceModal({
   function handleClose() {
     closedRef.current = true;
     stopDubbing(false);
+    if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; }
+    assembledTracksByLangRef.current.forEach((tr) => URL.revokeObjectURL(tr.url));
+    assembledTracksByLangRef.current.clear();
+    assembledTrackRef.current = null;
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -725,6 +745,9 @@ export function VideoWorkspaceModal({
     return () => {
       closedRef.current = true;
       stopDubbing(false);
+      if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; }
+      assembledTracksByLangRef.current.forEach((tr) => URL.revokeObjectURL(tr.url));
+      assembledTracksByLangRef.current.clear();
       cacheMap.forEach((url) => URL.revokeObjectURL(url));
       cacheMap.clear();
       inflightMap.clear();
@@ -878,7 +901,7 @@ export function VideoWorkspaceModal({
     try {
       for (const seg of segments) {
         const url = cachedAudioUrlForSegment(seg, lang, profile?.speakers);
-        if (!url) continue; // voix en échec = silence à son timecode, jamais inventée
+        if (!url) continue; // comptée manquante ci-dessous : assemblage refusé
         try {
           const res = await fetch(url);
           const buf = await decodeCtx.decodeAudioData(await res.arrayBuffer());
@@ -896,7 +919,9 @@ export function VideoWorkspaceModal({
     } finally {
       void decodeCtx.close().catch(() => {});
     }
-    if (placed === 0) return null;
+    // Couverture complète exigée : une seule voix manquante = pas de
+    // piste, pas de 100 %, pas de silence inventé à la place de parole.
+    if (placed !== segments.length) return null;
     const rendered = await offline.startRendering();
     const wav = encodeWavPcm16(rendered.getChannelData(0), sampleRate);
     const blob = new Blob([wav.buffer as ArrayBuffer], { type: "audio/wav" });
@@ -957,12 +982,18 @@ export function VideoWorkspaceModal({
         );
       }
       if (state === 1) {
+        // Replay après fin : lecteur reparti au début, piste réarmée
+        // au même timecode, même résultat qu'à la première lecture.
         if (Math.abs(audio.currentTime - curTime) > 0.35) {
           try { audio.currentTime = curTime; } catch { /* ignore */ }
         }
         if (audio.paused) audio.play().catch(() => {});
-      } else if (!audio.paused) {
-        audio.pause();
+      } else {
+        if (!audio.paused) audio.pause();
+        // Fin de vidéo : réarmer la piste à zéro pour le replay.
+        if (state === 0) {
+          try { audio.currentTime = 0; } catch { /* ignore */ }
+        }
       }
     }, 250);
     return () => clearInterval(interval);
@@ -975,6 +1006,96 @@ export function VideoWorkspaceModal({
    * canonique immuable, toutes les voix mesurées, une piste assemblée,
    * puis lecture synchronisée. Temps variable selon la difficulté.
    */
+
+  /**
+   * Active une piste assemblée complète : vidéo et piste démarrent
+   * ensemble au début de la parole (ou à la position demandée en
+   * bascule de langue), piste préchargée et recalée AVANT play —
+   * jamais l'original du début puis la voix en retard (Olivier 31/12).
+   * Réutilisée telle quelle au replay et à la réactivation même langue.
+   */
+  async function activateAssembledTrack(
+    track: AssembledDubTrack,
+    requestedPos?: number,
+    fromCache = false
+  ): Promise<boolean> {
+    const pos = activationStartSec(track.firstStartSec, requestedPos);
+    dubAbortRef.current = false;
+    dubModeRef.current = true;
+    dubVolumeAppliedRef.current = true;
+    assembledTrackRef.current = track;
+    assembledTracksByLangRef.current.set(track.lang, track);
+    setDubSegments(track.segments);
+    setSpeakerProfile(track.profile);
+    setDubError(null);
+    setDubErrorLang(null);
+    dubStartPosRef.current = pos;
+    lastTimeRef.current = pos;
+    let audio = audioElRef.current;
+    if (!audio || audio.src !== track.url) {
+      audio = new Audio(track.url);
+      audio.preload = "auto";
+      audioElRef.current = audio;
+    }
+    liveAudioRef.current.add(audio);
+    audio.volume = dubVolumeRef.current / 100;
+    try {
+      ytPlayerRef.current?.pauseVideo();
+      ytPlayerRef.current?.seekTo(pos, true);
+      ytPlayerRef.current?.pauseVideo();
+    } catch { /* ignore */ }
+    try {
+      audio.pause();
+      audio.currentTime = pos;
+    } catch { /* ignore */ }
+    // Attendre que la piste soit recalée/prête (borné) avant de jouer :
+    // démarrer la vidéo avant la piste créait le retard du début.
+    await new Promise<void>((resolve) => {
+      if (audio.readyState >= 2 && Math.abs(audio.currentTime - pos) <= 0.35) {
+        resolve();
+        return;
+      }
+      const done = () => {
+        audio.removeEventListener("canplay", done);
+        audio.removeEventListener("seeked", done);
+        resolve();
+      };
+      audio.addEventListener("canplay", done);
+      audio.addEventListener("seeked", done);
+      setTimeout(done, 1500);
+    });
+    if (closedRef.current) return false;
+    try {
+      if (Math.abs(audio.currentTime - pos) > 0.35) audio.currentTime = pos;
+    } catch { /* ignore */ }
+    try {
+      ytPlayerRef.current?.loadModule?.("captions");
+      ytPlayerRef.current?.setOption?.("captions", "track", { languageCode: track.lang });
+    } catch { /* ignore */ }
+    applyDucking();
+    dubActiveRef.current = true;
+    setDubLoading(false);
+    setDubPreparingMore(false);
+    setDubActive(true);
+    setDubProgress(
+      track.totalSec > 0
+        ? Math.min(99, Math.max(0, Math.round((pos / track.totalSec) * 100)))
+        : 0
+    );
+    setDubStatusText(
+      `${t.dubActiveBanner} (${track.lang.toUpperCase()})${fromCache ? " · cache réutilisé" : ""}`
+    );
+    try {
+      ytPlayerRef.current?.seekTo(pos, true);
+      applyDucking();
+      ytPlayerRef.current?.playVideo();
+      setTimeout(() => applyDucking(), 300);
+      setTimeout(() => applyDucking(), 1000);
+    } catch { /* ignore */ }
+    audio.play().catch(() => {});
+    return true;
+  }
+
   async function toggleSynchronizedDubbing() {
     if (dubActive) {
       stopDubbing(true);
@@ -989,6 +1110,14 @@ export function VideoWorkspaceModal({
    * d'afficher l'erreur (test live : 1er clic en échec, 2e réussi).
    */
   async function startDubbing(lang: string, attempt: number, resumePos?: number) {
+    // Réactivation même langue : piste assemblée conservée réutilisée
+    // immédiatement, sans recharger script/voix/assemblage (Olivier).
+    const cachedTrack = assembledTracksByLangRef.current.get(lang);
+    if (cachedTrack) {
+      dubRunRef.current += 1;
+      await activateAssembledTrack(cachedTrack, resumePos, true);
+      return;
+    }
     const runId = ++dubRunRef.current;
     const alive = () => !dubAbortRef.current && dubRunRef.current === runId;
     dubAbortRef.current = false;
@@ -997,9 +1126,14 @@ export function VideoWorkspaceModal({
     // jouer pendant que la vidéo est au début (retest Kevin edb7ddb).
     dubActiveRef.current = false;
     setDubActive(false);
-    liveAudioRef.current.forEach(killAudio);
+    liveAudioRef.current.forEach((a) => {
+      if (a !== audioElRef.current) killAudio(a);
+    });
     liveAudioRef.current.clear();
-    if (audioElRef.current) { killAudio(audioElRef.current); audioElRef.current = null; }
+    if (audioElRef.current) {
+      try { audioElRef.current.pause(); } catch { /* ignore */ }
+      liveAudioRef.current.add(audioElRef.current);
+    }
     playedSegsRef.current.clear();
     spokenRef.current = [];
     currentSegIdxRef.current = -1;
@@ -1031,7 +1165,10 @@ export function VideoWorkspaceModal({
       // le clic, la position exacte de lancement doit être figée,
       // puis seek explicite dessus pendant tout le tampon.
       ytPlayerRef.current?.pauseVideo();
-      startPos = resumePos ?? ytPlayerRef.current?.getCurrentTime() ?? 0;
+      // Lancement sans position demandée = début de la vidéo : toute
+      // la parole est doublée, jamais l'original du début puis la
+      // voix en retard. Bascule de langue = position explicite.
+      startPos = resumePos ?? 0;
       dubStartPosRef.current = startPos;
       lastTimeRef.current = startPos;
       lastPlayedStartRef.current = startPos;
@@ -1062,10 +1199,7 @@ export function VideoWorkspaceModal({
     try {
       playerSec = ytPlayerRef.current?.getDuration?.() ?? 0;
     } catch { /* ignore */ }
-    const totalSec = Math.max(
-      30,
-      playerSec > 0 ? Math.ceil(playerSec) : labelSec > 0 ? labelSec : 240
-    );
+    const totalSec = realDurationSec(playerSec, labelSec);
     const totalLabel = `${Math.floor(totalSec / 3600) > 0 ? `${Math.floor(totalSec / 3600)}:` : ""}${String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0")}:${String(Math.floor(totalSec % 60)).padStart(2, "0")}`;
     const chunkLen = 120;
     const totalChunks = Math.max(1, Math.ceil(totalSec / chunkLen));
@@ -1098,49 +1232,24 @@ export function VideoWorkspaceModal({
     if (detectedProfile && sharedRegistry.length > 0) {
       detectedProfile = { ...detectedProfile, speakers: sharedRegistry };
     }
-    // Segments partiels (bascule pendant la préparation) : le script
-    // n'est « terminé » que si l'entrée en cache est complète.
-    let scriptDone = Boolean(cachedEntry?.complete);
-    // Cache « complet » mais tronqué (retest dialogue 1:34 : FR jusqu'à
-    // 0:55 puis anglais jusqu'à la fin, sous-titre figé) : si les
-    // segments ne couvrent pas jusqu'à près de la fin réelle, le script
-    // n'est PAS terminé — les tranches manquantes seront régénérées et
-    // la pause de recalage annoncée prendra le relais, jamais l'anglais
-    // seul en silence.
+    // Couverture parole COMPLÈTE exigée (Olivier 31/12) : cache
+    // « complet » seulement si toutes les séquences de parole du
+    // début à la fin sont couvertes. Queue de 20 s manquante ou trou
+    // interne = incomplet, trous régénérés de façon ciblée ci-dessous.
+    const verifiedSilenceRanges: SilenceRange[] = [];
+    let scriptDone =
+      Boolean(cachedEntry?.complete) &&
+      isSpeechCoverageComplete(allSegments, totalSec, verifiedSilenceRanges);
     const cachedMaxEnd = allSegments.reduce((mx, seg) => Math.max(mx, seg.endSec), 0);
     const firstCachedStart = allSegments.length
       ? Math.min(...allSegments.map((seg) => seg.startSec))
       : Number.POSITIVE_INFINITY;
-    // Cache "complet" sans segment près du début alors qu'on lance au
-    // début : trou initial non analysé, pas un silence confirmé.
-    // Le marquer incomplet force la régénération de la tranche 0 au
-    // lieu d'activer sur un segment périmé ultérieur (Kevin edb7ddb).
-    // Trou de début dans le cache (Kevin cd2cfb1 : trou 75 s, anglais
-    // seul, FR ~3:26) : un cache « complet » avec un trou franc dans
-    // la fenêtre de démarrage n'est pas complet — la tranche de
-    // départ sera régénérée de façon ciblée ci-dessous.
-    const cachedStartHole =
-      allSegments.length > 0
-        ? startCoverageHoleSec(
-            allSegments,
-            startPos,
-            dubBufferTargetSec(totalSec, sharedRegistry.length || 1)
-          )
-        : 0;
-    if (
-      scriptDone &&
-      (cachedMaxEnd < totalSec - 20 ||
-        cachedStartHole > 0 ||
-        (startPos < 20 && firstCachedStart > startPos + 20))
-    ) {
-      scriptDone = false;
-      if (cachedEntry) {
-        segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
-          segments: allSegments,
-          profile: cachedEntry.profile,
-          complete: false,
-        });
-      }
+    if (!scriptDone && cachedEntry?.complete) {
+      segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
+        segments: allSegments,
+        profile: cachedEntry.profile,
+        complete: false,
+      });
     }
     dubScriptDoneRef.current = scriptDone;
     // Couverture honnête : le cache ne couvre qu'à partir de son
@@ -1257,7 +1366,7 @@ export function VideoWorkspaceModal({
           ? knownTotal
           : Math.max(
               knownTotal + 1,
-              Math.round((knownTotal * totalSec) / Math.max(30, coveredSec))
+              Math.round((knownTotal * totalSec) / Math.max(1, coveredSec))
             );
       const fullyReady = scriptDone && readyCount >= allSegments.length;
       // Progression suivant la POSITION RÉELLE de lecture (Olivier
@@ -1288,112 +1397,15 @@ export function VideoWorkspaceModal({
     };
 
     const maybeActivate = () => {
-      // Piste complète avant lecture : jamais d'activation sur un
-      // tampon partiel, seulement piste assemblée prête.
+      // Piste complète avant lecture : activation uniquement piste
+      // assemblée prête, couverture parole complète et toutes voix
+      // placées (assemblage strict). Vidéo + piste démarrent ensemble
+      // au début de la parole via activateAssembledTrack.
       if (activated || !alive() || quotaTerminal || !assembledReady) return;
-      const firstIdx = allSegments.findIndex((seg) => seg.endSec > startPos);
-      if (firstIdx === -1) return;
-      const isReady = (i: number) =>
-        Boolean(allSegments[i]) &&
-        hasCachedAudioForSegment(allSegments[i], lang, detectedProfile?.speakers);
-      const isSettled = (i: number) =>
-        isReady(i) ||
-        (Boolean(allSegments[i]) && hasFailedAudioForSegment(allSegments[i], lang));
-      // Premier segment réellement prêt (un échec TTS ne bloque jamais),
-      // tampon suffisant = 2 segments réglés ou ~10 s de couverture.
-      let firstReadyIdx = -1;
-      for (let i = firstIdx; i < Math.min(firstIdx + 4, allSegments.length); i++) {
-        if (isReady(i)) { firstReadyIdx = i; break; }
-        if (!isSettled(i)) break;
-      }
-      if (firstReadyIdx === -1) return;
-      // Couverture CONTIGUË depuis la position (audit 29/12 : un
-      // premier segment à 50 s « couvrait » le tampon depuis 0,
-      // départ sans voix puis retard). Trou initial non couvert par
-      // le script = couverture 0, pas d'activation.
-      const coveredUntil = coveredRangesRef.current
-        .filter((r) => r.start <= startPos + 2)
-        .reduce((mx, r) => Math.max(mx, r.end), 0);
-      const readySpanSec = contiguousReadySpanSec(
-        allSegments,
-        startPos,
-        (seg) => hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers),
-        (seg) =>
-          hasCachedAudioForSegment(seg, lang, detectedProfile?.speakers) ||
-          hasFailedAudioForSegment(seg, lang),
-        scriptDone ? Number.POSITIVE_INFINITY : coveredUntil
-      );
-      const settled = allSegments
-        .slice(firstIdx)
-        .filter((seg) => isSettled(allSegments.indexOf(seg))).length;
-      // QUALITÉ > FLEXIBILITÉ (principe Olivier 29/12) : préchargement
-      // d'un tampon d'avance avant démarrage, selon difficulté (durée,
-      // intervenants). La vidéo ne lit pas sans audio doublé d'avance :
-      // démarrer dès la première réplique laissait la vidéo avancer
-      // avec l'original pendant que le doublage travaillait derrière,
-      // d'où retard et répétitions perçues. La génération continue
-      // ensuite devant la lecture ; si l'avance se perd, pause de
-      // chargement annoncée (boucle de lecture), jamais l'original seul.
-      // Exceptions honnêtes : script terminé, ou tampon atteignant la
-      // fin réelle, ou tous les segments restants réglés.
-      const bufferTarget = dubBufferTargetSec(
-        totalSec,
-        detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
-      );
-      // JAMAIS activer sans couverture du début (Kevin cd2cfb1 :
-      // trou 75 s, tampon activé malgré le trou, anglais seul au
-      // début, voix FR ~3:26 en retard, premier segment répété).
-      // Pause tampon jusqu'à ce que l'audio du début soit prêt ;
-      // si le trou persiste après régénération ciblée de la tranche
-      // de départ, message honnête plus bas, pas d'activation.
-      if (startCoverageHoleSec(allSegments, startPos, bufferTarget) > 0) {
-        return;
-      }
-      const enough = assembledReady && firstReadyIdx !== -1;
-      if (!enough) return;
+      const track = assembledTracksByLangRef.current.get(lang);
+      if (!track) return;
       activated = true;
-      // Ref synchrone AVANT playVideo : le watchdog (250 ms) lisait
-      // dubActiveRef encore faux (effet React en retard) et remettait
-      // la vidéo en pause juste après l'activation.
-      dubActiveRef.current = true;
-      dubModeRef.current = true;
-      setDubLoading(false);
-      setDubPreparingMore(false);
-      currentSegIdxRef.current = -1;
-      currentSegKeyRef.current = null;
-      playedSegsRef.current.clear();
-      for (const seg of allSegments) {
-        if (seg.endSec <= startPos) {
-          playedSegsRef.current.add(playedSegmentKey(seg));
-        }
-      }
-      lastPlayedStartRef.current = startPos;
-      lastPlayedEndRef.current = startPos;
-      lastTimeRef.current = startPos;
-      // À chaque sélection de langue de doublage : sous-titres
-      // YouTube présents et piste demandée dans la langue choisie
-      // quand YouTube la fournit (script récupéré puis traduit).
-      try {
-        ytPlayerRef.current?.loadModule?.("captions");
-        ytPlayerRef.current?.setOption?.("captions", "track", { languageCode: dubLang });
-      } catch {
-        // ignore
-      }
-      applyDucking();
-      try {
-        // Position EXACTE de lancement, toujours : si le lecteur a
-        // dérivé pendant la préparation, les premières répliques
-        // prêtes doivent être jouées à leur timecode, pas sautées
-        // ni jouées en retard sur l'image.
-        ytPlayerRef.current?.seekTo(startPos, true);
-        applyDucking();
-        ytPlayerRef.current?.playVideo();
-        setTimeout(() => applyDucking(), 300);
-        setTimeout(() => applyDucking(), 1000);
-      } catch {
-        // ignore
-      }
-      setDubActive(true);
+      void activateAssembledTrack(track, resumePos, fromCache);
       updateProgress();
     };
 
@@ -1818,59 +1830,48 @@ export function VideoWorkspaceModal({
       ];
       const subsetMode =
         failedTranslateRanges.length > 0 && allSegments.length > 0;
-      const maxSegEndNow = allSegments.reduce(
-        (mx, seg) => Math.max(mx, seg.endSec),
-        0
-      );
-      const startHoleNow =
-        allSegments.length > 0
-          ? startCoverageHoleSec(
-              allSegments,
-              startPos,
-              dubBufferTargetSec(
-                totalSec,
-                detectedProfile?.speakers?.length ?? (detectedProfile?.multiSpeaker ? 2 : 1)
-              )
-            )
-          : 0;
-      let chunksToGenerate = subsetMode
+      type ChunkWindow = {
+        c: number;
+        start: number;
+        end: number;
+        focusStart: boolean;
+        verifySilence?: boolean;
+      };
+      // Fenêtres ciblées sur les trous de parole non prouvés (tête,
+      // trou interne, queue) : réanalyse exacte de la plage, silence
+      // confirmé seulement si le serveur strict déclare noSpeech.
+      const holeAttempts = new Map<string, number>();
+      const makeHoleWindows = (): ChunkWindow[] => {
+        const windows: ChunkWindow[] = [];
+        for (const hole of speechCoverageHoles(allSegments, totalSec, verifiedSilenceRanges)) {
+          for (let hs = hole.start; hs < hole.end; hs += 60) {
+            const he = Math.min(hole.end, hs + 60);
+            const key = `${hs.toFixed(1)}-${he.toFixed(1)}`;
+            const attempts = holeAttempts.get(key) ?? 0;
+            if (attempts >= 2) continue;
+            holeAttempts.set(key, attempts + 1);
+            windows.push({
+              c: Math.min(totalChunks - 1, Math.floor(hs / chunkLen)),
+              start: hs,
+              end: he,
+              focusStart: hole.kind === "head",
+              verifySilence: true,
+            });
+          }
+        }
+        return windows;
+      };
+      const chunksToGenerate = subsetMode
         ? chunkOrder.filter((c) =>
             failedTranslateRanges.some(
               (r) => r.start < (c + 1) * chunkLen && r.end > c * chunkLen
             )
           )
-        : allSegments.length > 0 && maxSegEndNow < totalSec - 20
-          ? // Script partiel (cache tronqué) : régénérer uniquement les
-            // tranches du trou (avec chevauchement de contexte), quota
-            // gratuit préservé, au lieu de tout régénérer ou d'abandonner.
-            chunkOrder.filter((c) => (c + 1) * chunkLen > maxSegEndNow + 5)
+        : allSegments.length > 0
+          ? [] // segments existants : seules les fenêtres de trou ci-dessous
           : chunkOrder;
-      // Trou de début : régénération CIBLÉE de la tranche de départ
-      // en premier, toujours. Cause cd2cfb1 : la logique ci-dessus ne
-      // régénérait que la queue (maxSegEnd) ou les plages de traduction
-      // en échec ; un cache avec segments plus loin mais rien au début
-      // excluait la tranche 0, le trou de 75 s n'était jamais réparé.
-      if (startHoleNow > 0 && !chunksToGenerate.includes(firstChunk)) {
-        chunksToGenerate = [firstChunk, ...chunksToGenerate];
-      } else if (startHoleNow > 0) {
-        chunksToGenerate = [
-          firstChunk,
-          ...chunksToGenerate.filter((c) => c !== firstChunk),
-        ];
-      }
-      // Génération continue jusqu'à la fin RÉELLE de la vidéo : les
-      // tranches en échec (quota transitoire…) sont retentées en
-      // arrière-plan pendant la lecture, jamais abandonnées en silence
-      // avec un script faussement « complet » (retour Olivier 28/12 :
-      // 100 % avant la fin, puis vide doublé).
-      // Première tranche PLUS PETITE ciblée début (Kevin 18e4f86 :
-      // tranche 0 de 120 s, modèle recevant la vidéo entière, début
-      // sauté systématiquement malgré la seconde analyse identique).
-      // Fenêtre de démarrage de 30 s d'abord, puis le reste de la
-      // tranche : le modèle n'a que le début à décrire, et un échec
-      // du début est connu vite, sans générer toutes les tranches.
-      type ChunkWindow = { c: number; start: number; end: number; focusStart: boolean };
-      const chunkWindows: ChunkWindow[] = [];
+      const chunkWindows: ChunkWindow[] =
+        !subsetMode && allSegments.length > 0 ? makeHoleWindows() : [];
       for (const c of chunksToGenerate) {
         const wStart = c * chunkLen;
         const wEnd = Math.min(totalSec, (c + 1) * chunkLen);
@@ -1885,7 +1886,7 @@ export function VideoWorkspaceModal({
       let pendingChunks: ChunkWindow[] = chunkWindows;
       for (
         let round = 0;
-        round < 4 && pendingChunks.length > 0 && !scriptDone && !quotaTerminal;
+        round < 6 && pendingChunks.length > 0 && !scriptDone && !quotaTerminal;
         round++
       ) {
         if (round > 0) {
@@ -2015,8 +2016,9 @@ export function VideoWorkspaceModal({
             });
           }
           if (json.noSpeech) {
-            // Tranche sans parole (musique seule…) : on continue les
-            // autres tranches, sans faux badge ni faux doublage.
+            // Silence confirmé par le serveur strict sur cette plage
+            // exacte : seul cas où un trou est accepté comme silence.
+            verifiedSilenceRanges.push({ start, end });
             noSpeechChunkSet.add(c);
             continue;
           }
@@ -2114,6 +2116,18 @@ export function VideoWorkspaceModal({
         }
         pendingChunks = stillFailed;
         if (allSegments.length === 0 && pendingChunks.length >= 3) break;
+        // Couverture complète : tranches réussies mais trous de parole
+        // restants (queue de 20 s, trou interne) = réanalyse ciblée
+        // des trous, jamais script « terminé » sur parole manquante.
+        if (
+          pendingChunks.length === 0 &&
+          !scriptDone &&
+          !quotaTerminal &&
+          allSegments.length > 0 &&
+          !isSpeechCoverageComplete(allSegments, totalSec, verifiedSilenceRanges)
+        ) {
+          pendingChunks = makeHoleWindows();
+        }
       }
       const failedChunks = scriptDone ? 0 : pendingChunks.length;
       // Script « terminé » UNIQUEMENT si toutes les tranches jusqu'à la
@@ -2141,18 +2155,12 @@ export function VideoWorkspaceModal({
         0
       );
       if (!scriptDone) {
-        // Plus de raccourci « aucun segment = terminé » : c'est lui qui
-        // transformait une seule tranche noSpeech (Kevin, départ 1:03,
-        // tranche 2/5) en verdict sur toute la vidéo.
-        const segMaxEnd = allSegments.reduce(
-          (mx, seg) => Math.max(mx, seg.endSec),
-          0
-        );
+        // Terminé UNIQUEMENT couverture parole complète début->fin
+        // (silences confirmés par réanalyse ciblée acceptés). Plus de
+        // queue de 20 s tolérée ni de sous-ensemble déclaré complet.
         scriptDone =
           failedChunks === 0 &&
-          (subsetMode ||
-            segMaxEnd >= totalSec - 20 ||
-            noSpeechChunkSet.size === totalChunks);
+          isSpeechCoverageComplete(allSegments, totalSec, verifiedSilenceRanges);
       }
       dubScriptDoneRef.current = scriptDone;
       if (scriptDone) activityLabel = "";
@@ -2188,7 +2196,9 @@ export function VideoWorkspaceModal({
       // à la position de lancement, cache conservé.
       if (
         !activated &&
-        chunksToGenerate.includes(firstChunk) &&
+        speechCoverageHoles(allSegments, totalSec, verifiedSilenceRanges).some(
+          (h) => h.kind === "head"
+        ) &&
         startCoverageHoleSec(
           allSegments,
           startPos,
@@ -2230,6 +2240,9 @@ export function VideoWorkspaceModal({
         totalSec
       );
       allSegments = timeline.segments;
+      if (!isSpeechCoverageComplete(allSegments, totalSec, verifiedSilenceRanges)) {
+        throw new Error(dubFailureMessage(lang));
+      }
       setDubSegments(allSegments);
       segmentsByLangRef.current.set(dubSegmentsCacheKey(video.videoId, lang), {
         segments: allSegments,
@@ -2248,8 +2261,8 @@ export function VideoWorkspaceModal({
       await Promise.all(workers);
       if (!alive()) return;
       if (noteQuotaTerminal() && !activated) throw new Error(dubFailureMessage(lang));
-      // Une relance des voix en échec, puis assemblage avec silences
-      // honnêtes aux timecodes manquants (jamais inventés).
+      // Une relance des voix en échec, puis exigence totale : aucune
+      // séquence de parole sans voix dans la piste (Olivier 31/12).
       const missing = allSegments.filter(
         (seg) => !hasCachedAudioForSegment(seg, lang, finalProfile.speakers)
       );
@@ -2267,7 +2280,9 @@ export function VideoWorkspaceModal({
       readyCount = allSegments.filter((seg) =>
         hasCachedAudioForSegment(seg, lang, finalProfile.speakers)
       ).length;
-      if (readyCount === 0) throw new Error(dubFailureMessage(lang));
+      if (readyCount !== allSegments.length) {
+        throw new Error(dubFailureMessage(lang));
+      }
       activityLabel = "assemblage de la piste";
       updateProgress();
       const trackUrl = await assembleDubTrack(
@@ -2278,12 +2293,17 @@ export function VideoWorkspaceModal({
       );
       if (!alive()) return;
       if (!trackUrl) throw new Error(dubFailureMessage(lang));
-      assembledTrackRef.current = {
+      const assembledTrack: AssembledDubTrack = {
         url: trackUrl,
         lang,
         totalSec,
         segmentCount: allSegments.length,
+        segments: allSegments,
+        profile: finalProfile,
+        firstStartSec: allSegments[0]?.startSec ?? 0,
       };
+      assembledTrackRef.current = assembledTrack;
+      assembledTracksByLangRef.current.set(lang, assembledTrack);
       assemblyDone = true;
       assembledReady = true;
       activityLabel = "";
@@ -2552,7 +2572,11 @@ export function VideoWorkspaceModal({
     // Relance automatique dans la nouvelle langue, à la position courante :
     // l'utilisateur n'a pas à recliquer « Doubler ».
     if (wasDubbing) {
-      void startDubbing(next, 0);
+      let position = switchFallbackRef.current?.position ?? 0;
+      if (!switchFallbackRef.current) {
+        try { position = ytPlayerRef.current?.getCurrentTime() ?? 0; } catch { /* ignore */ }
+      }
+      void startDubbing(next, 0, position);
     }
   }
 
