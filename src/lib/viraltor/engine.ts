@@ -4,6 +4,7 @@ import type {
   ViraltorVideoResult,
 } from "./types";
 import { callViraltorAI } from "./ai";
+import { parseYouTubeVideoId } from "./youtube-link";
 
 const YT_BASE = "https://www.googleapis.com/youtube/v3";
 
@@ -396,7 +397,16 @@ async function searchYouTubeReliable(
   }
 
   const videoIds = Array.from(seen.keys()).slice(0, 50);
+  return fetchVideosByIds(videoIds, seen);
+}
+
+/** Enrichit des IDs vidéo via l'API officielle videos.list (stats, durée, miniature). */
+async function fetchVideosByIds(
+  videoIds: string[],
+  seen: Map<string, string>
+): Promise<RawYtVideo[]> {
   if (videoIds.length === 0) return [];
+  const apiKey = getYouTubeKey();
 
   const vParams = new URLSearchParams({
     part: "snippet,statistics,contentDetails",
@@ -599,6 +609,37 @@ export async function runViraltorSearch(options: {
   const targetLang = (options.targetLang || "fr").toLowerCase().slice(0, 2);
   const worldwide = options.worldwide !== false;
 
+  // Lien YouTube collé : vidéo exacte seule, à ouvrir directement.
+  // Ajout à part (Olivier, 31/12/2026) : une requête texte ne passe
+  // jamais par ici, le principe de recherche existant est inchangé.
+  const directVideoId = parseYouTubeVideoId(query);
+  if (directVideoId) {
+    const rawVideos = await fetchVideosByIds(
+      [directVideoId],
+      new Map([[directVideoId, targetLang]])
+    );
+    if (rawVideos.length === 0) {
+      return {
+        query,
+        targetLang,
+        worldwide,
+        searchedQueries: [],
+        totalCandidates: 0,
+        directVideoId,
+        results: [],
+        generatedAt: new Date().toISOString(),
+      };
+    }
+    return buildSearchResponse({
+      query,
+      targetLang,
+      worldwide,
+      searchedQueries: [],
+      rawVideos,
+      directVideoId,
+    });
+  }
+
   const cacheKey = `${query.toLowerCase()}|${targetLang}|${worldwide ? "1" : "0"}`;
   const cached = SEARCH_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -631,6 +672,36 @@ export async function runViraltorSearch(options: {
     };
   }
 
+  const response = await buildSearchResponse({
+    query,
+    targetLang,
+    worldwide,
+    searchedQueries: searchedQueries
+      .filter((s) => !s.recentOnly)
+      .map((s) => ({ lang: s.lang, query: s.query })),
+    rawVideos,
+  });
+
+  SEARCH_CACHE.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data: response });
+  if (SEARCH_CACHE.size > 40) {
+    const oldestKey = SEARCH_CACHE.keys().next().value;
+    if (oldestKey) SEARCH_CACHE.delete(oldestKey);
+  }
+
+  return response;
+}
+
+/** Scoring Viraltor + réponse, partagé recherche texte et lien direct. */
+async function buildSearchResponse(options: {
+  query: string;
+  targetLang: string;
+  worldwide: boolean;
+  searchedQueries: { lang: string; query: string }[];
+  rawVideos: RawYtVideo[];
+  directVideoId?: string;
+}): Promise<ViraltorSearchResponse> {
+  const { query, targetLang, worldwide, searchedQueries, rawVideos, directVideoId } =
+    options;
   const now = Date.now();
   const scoredPool = rawVideos.map((v) => {
     const days = Math.max(1, Math.round((now - new Date(v.publishedAt).getTime()) / 86400000));
@@ -758,23 +829,14 @@ export async function runViraltorSearch(options: {
 
   results.sort((a, b) => b.scores.total - a.scores.total);
 
-  const response: ViraltorSearchResponse = {
+  return {
     query,
     targetLang,
     worldwide,
-    searchedQueries: searchedQueries
-      .filter((s) => !s.recentOnly)
-      .map((s) => ({ lang: s.lang, query: s.query })),
+    searchedQueries,
     totalCandidates: rawVideos.length,
+    ...(directVideoId ? { directVideoId } : {}),
     results,
     generatedAt: new Date().toISOString(),
   };
-
-  SEARCH_CACHE.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data: response });
-  if (SEARCH_CACHE.size > 40) {
-    const oldestKey = SEARCH_CACHE.keys().next().value;
-    if (oldestKey) SEARCH_CACHE.delete(oldestKey);
-  }
-
-  return response;
 }

@@ -45,6 +45,10 @@ export type ViraltorSearchResponse = {
   worldwide: boolean;
   searchedQueries: { lang: string; query: string }[];
   totalCandidates: number;
+  /** Présent uniquement quand la saisie était un lien YouTube : la vidéo
+   *  exacte demandée, à ouvrir directement. Absent pour une recherche
+   *  texte, dont le principe reste strictement inchangé. */
+  directVideoId?: string;
   results: ViraltorVideoResult[];
   generatedAt: string;
 };
