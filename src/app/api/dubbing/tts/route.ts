@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { dedupeRepeatedPhrases } from "@/lib/viraltor/voice-text";
 import { normalizePcm16 } from "@/lib/viraltor/audio-normalize";
+import {
+  readProviderError,
+  type ProviderFailure,
+} from "@/lib/viraltor/provider-error";
 
 export const maxDuration = 60;
 
@@ -355,7 +359,7 @@ async function synthesizeWithGemini(
   text: string,
   voiceName: string,
   direction: VoiceDirection
-): Promise<{ buffer: Buffer; contentType: string } | { failure: "quota" | "network" | "unavailable" }> {
+): Promise<{ buffer: Buffer; contentType: string } | { failure: ProviderFailure }> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { failure: "unavailable" };
   const controller = new AbortController();
@@ -384,7 +388,11 @@ async function synthesizeWithGemini(
       }
     );
     if (!res.ok) {
-      return { failure: res.status === 429 || res.status === 403 ? "quota" : "unavailable" };
+      // Corps d'erreur lu et classé : 403 permission / 429 par minute
+      // ne sont pas des crédits journaliers épuisés (31/12/2026).
+      // Le relais Edge ci-dessous reste tenté dans tous les cas.
+      const info = await readProviderError(res, "gemini-tts", GEMINI_TTS_MODEL);
+      return { failure: info.failure };
     }
     const json = (await res.json()) as {
       candidates?: Array<{
@@ -526,7 +534,7 @@ export async function POST(request: NextRequest) {
 
   const reason = "failure" in geminiRes ? geminiRes.failure : "unavailable";
   return NextResponse.json(
-    { error: reason === "quota" ? "quota_exceeded" : "tts_unavailable", reason },
-    { status: reason === "quota" ? 429 : 502 }
+    { error: reason === "quota_daily" ? "quota_exceeded" : reason === "rate_limit_minute" ? "rate_limited" : reason === "permission" ? "provider_permission" : "tts_unavailable", reason },
+    { status: reason === "quota_daily" || reason === "rate_limit_minute" ? 429 : reason === "permission" ? 403 : 502 }
   );
 }

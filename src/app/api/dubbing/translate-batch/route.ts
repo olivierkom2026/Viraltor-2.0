@@ -83,10 +83,10 @@ Réponds STRICTEMENT en JSON : {"segments":[{"startSec":0,"endSec":15,"text":"..
   // le texte source en silence, que le client devait deviner.
   return NextResponse.json(
     {
-      error: failure === "quota" ? "quota_exceeded" : "translate_failed",
+      error: failure === "quota_daily" ? "quota_exceeded" : failure === "rate_limit_minute" ? "rate_limited" : failure === "permission" ? "provider_permission" : "translate_failed",
       reason: failure ?? "unavailable",
       segments: [],
     },
-    { status: failure === "quota" ? 429 : 502 }
+    { status: failure === "quota_daily" || failure === "rate_limit_minute" ? 429 : failure === "permission" ? 403 : 502 }
   );
 }

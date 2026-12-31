@@ -488,9 +488,10 @@ ANALYSE CIBLÉE DU DÉBUT (second essai, le premier a sauté le début) :
       }
     }
     if (failure) lastFailure = failure;
-    // Quota/crédits épuisés : un second essai immédiat brûlerait les
-    // crédits gratuits pour le même refus. On remonte la raison.
-    if (failure === "quota") break;
+    // Quota journalier PROUVÉ ou permission : un second essai
+    // immédiat donnerait le même refus. Une limite par minute, elle,
+    // peut passer au second essai après la pause ci-dessous.
+    if (failure === "quota_daily" || failure === "permission") break;
     if (attempt === 0) {
       await new Promise((r) => setTimeout(r, 1500));
     }
@@ -517,7 +518,7 @@ ANALYSE CIBLÉE DU DÉBUT (second essai, le premier a sauté le début) :
 
   return NextResponse.json(
     {
-      error: lastFailure === "quota" ? "quota_exceeded" : "dubbing_chunk_failed",
+      error: lastFailure === "quota_daily" ? "quota_exceeded" : lastFailure === "rate_limit_minute" ? "rate_limited" : lastFailure === "permission" ? "provider_permission" : "dubbing_chunk_failed",
       reason: lastFailure ?? "unavailable",
       totalDurationSec,
       chunkStartSec,
@@ -526,6 +527,6 @@ ANALYSE CIBLÉE DU DÉBUT (second essai, le premier a sauté le début) :
       speakers: registry,
       segments: [],
     },
-    { status: lastFailure === "quota" ? 429 : 502 }
+    { status: lastFailure === "quota_daily" || lastFailure === "rate_limit_minute" ? 429 : lastFailure === "permission" ? 403 : 502 }
   );
 }

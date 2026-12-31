@@ -1,8 +1,19 @@
+import {
+  readProviderError,
+  worseProviderFailure,
+  type ProviderFailure,
+} from "./provider-error";
+
 const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"] as const;
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL = "llama-3.3-70b-versatile";
 
-export type ViraltorAIFailure = "quota" | "network" | "unavailable";
+/**
+ * Taxonomie prouvée par le corps d'erreur fournisseur (31/12/2026) :
+ * quota_daily = seul cas « crédits épuisés » ; rate_limit_minute et
+ * permission ne doivent jamais être affichés comme des crédits.
+ */
+export type ViraltorAIFailure = ProviderFailure;
 
 export type ViraltorAIResult = {
   text: string;
@@ -78,9 +89,10 @@ async function callGeminiOnce(
       cache: "no-store",
     });
     if (!res.ok) {
-      // Ne plus avaler le statut : 429/403 = quota/crédits gratuits
-      // épuisés (retest 28/12 : échec silencieux sans message quota).
-      return { text: null, failure: res.status === 429 || res.status === 403 ? "quota" : "unavailable" };
+      // Lire le corps d'erreur : 403 permission et 429 par minute ne
+      // sont pas des crédits journaliers épuisés (audit 31/12/2026).
+      const info = await readProviderError(res, "gemini", model);
+      return { text: null, failure: info.failure };
     }
     const json = (await res.json()) as {
       candidates?: Array<{
@@ -130,7 +142,8 @@ async function callGroq(opts: CallOptions): Promise<{ text: string | null; failu
       cache: "no-store",
     });
     if (!res.ok) {
-      return { text: null, failure: res.status === 429 || res.status === 403 ? "quota" : "unavailable" };
+      const info = await readProviderError(res, "groq", GROQ_MODEL);
+      return { text: null, failure: info.failure };
     }
     const json = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
@@ -154,9 +167,7 @@ export async function callViraltorAIWithStatus(
   const geminiKey = process.env.GEMINI_API_KEY;
   let failure: ViraltorAIFailure | null = null;
   const note = (f: ViraltorAIFailure | null) => {
-    // Le quota prime dans le diagnostic : c'est l'information utile
-    // pour l'utilisateur en mode gratuit (crédits épuisés).
-    if (f === "quota" || failure === null) failure = f;
+    failure = worseProviderFailure(failure, f);
   };
 
   if (geminiKey) {
@@ -167,9 +178,11 @@ export async function callViraltorAIWithStatus(
           return { result: { text: withVideo.text, provider: "gemini", model, watchedVideo: true }, failure: null };
         }
         note(withVideo.failure);
-        // Quota épuisé : ne pas brûler d'autres appels voués au même
-        // refus (économie des crédits gratuits, règle Olivier).
-        if (withVideo.failure === "quota") break;
+        // Ne jamais s'arrêter au premier modèle sur 403/429 : le
+        // refus peut être propre à ce modèle (permission, limite par
+        // minute, quota journalier par modèle) et le second modèle
+        // peut réussir. C'était le faux positif « crédits épuisés »
+        // du 31/12/2026 : gemini-3.5-flash-lite refusé, tout mourait.
       }
       // Analyse de tranche : un modèle qui n'a pas regardé/écouté la
       // vidéo ne peut pas conclure « aucune parole » (retest Kevin
@@ -181,7 +194,7 @@ export async function callViraltorAIWithStatus(
         return { result: { text: textOnly.text, provider: "gemini", model, watchedVideo: false }, failure: null };
       }
       note(textOnly.failure);
-      if (textOnly.failure === "quota") break;
+      // Idem : essayer le modèle suivant avant de conclure.
     }
   }
 
